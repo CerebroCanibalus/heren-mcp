@@ -18,13 +18,15 @@ jobs:
       - uses: actions/checkout@v4
 
       # flojo-mcp va por path relativo (../../../../ClaudeMCPs/FlojoMCP):
-      # sin este checkout el job Rust no puede resolver la dependencia.
-      # TODO: sustituir por version de crates.io cuando FlojoMCP publique.
-      - name: Checkout FlojoMCP (dep por path)
-        uses: actions/checkout@v4
-        with:
-          repository: CerebroCanibalus/FlojoMCP
-          path: ../../ClaudeMCPs/FlojoMCP
+      # sin clonar FlojoMCP el job Rust no puede resolver la dependencia.
+      # actions/checkout rechaza rutas fuera del workspace, por eso git clone
+      # a secas (shell). TODO: sustituir por version de crates.io cuando
+      # FlojoMCP publique (o(###o))
+      - name: Clone FlojoMCP (dep por path, fuera del workspace)
+        shell: bash
+        run: |
+          mkdir -p ../../ClaudeMCPs
+          git clone --depth 1 https://github.com/CerebroCanibalus/FlojoMCP.git ../../ClaudeMCPs/FlojoMCP
 
       - name: Cache cargo
         uses: actions/cache@v4

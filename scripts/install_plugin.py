@@ -217,7 +217,9 @@ def install(
             + _ensure_gitignore(project, dry_run=dry_run)
         )
         extra += "; " + _ensure_autoload(project, dry_run=dry_run)
-        return False, msg + f" + {extra}"
+        # Ya instalado y sincronizado = exito idempotente (exit 0); antes
+        # devolvia False y el proceso salia con codigo 1 pese a estar bien.
+        return True, msg + f" + {extra}"
 
     # Diff: qué archivos cambiaron/son nuevos/faltan en dst.
     changes: dict[str, list[str]] = {"new": [], "modified": [], "deleted": []}
