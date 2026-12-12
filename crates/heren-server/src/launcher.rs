@@ -670,8 +670,10 @@ fn parse_csv_line(line: &str) -> Vec<String> {
 fn decode_win_output(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xFF, 0xFE]) {
         let u16s: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .collect();
         String::from_utf16_lossy(&u16s)
     } else {
@@ -1675,7 +1677,7 @@ mod tests {
         assert_eq!(parsed[0].0, "Windows Desktop");
         assert_eq!(parsed[0].1, "build/win/game.exe");
         assert_eq!(parsed[1].0, "Linux/X11");
-        assert!(parsed[1].1.is_empty());
+        assert_eq!(parsed[1].1, "");
         assert_eq!(templates_version_name((4, 8, 0, 5, 0)), "4.8.stable");
         assert_eq!(templates_version_name((4, 7, 1, 5, 0)), "4.7.1.stable");
         assert_eq!(templates_version_name((4, 8, 0, 3, 3)), "4.8.beta3");

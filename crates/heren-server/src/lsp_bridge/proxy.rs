@@ -98,7 +98,7 @@ async fn run_with_reconnect<R, W>(
     reconnect_max_ms: u64,
     verbose: bool,
     mut stdin: R,
-    mut stdout: &mut W,
+    stdout: &mut W,
 ) -> Result<(), ProxyError>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -114,7 +114,7 @@ where
         // Si falla, volvemos a intentar.
         match proxy_one_session(
             &mut stdin,
-            &mut stdout,
+            &mut *stdout,
             &mut socket,
             &mut parser,
             &mut stdin_buf,

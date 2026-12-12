@@ -114,18 +114,17 @@ fn init_logging(env_var: &str) {
     let level = std::env::var("HEREN_LOG_LEVEL")
         .or_else(|_| std::env::var("RUST_LOG"))
         .unwrap_or_else(|_| "info".to_string());
-    if let Ok(log_path) = std::env::var(env_var) {
-        if let Ok(file) = std::fs::OpenOptions::new()
+    if let Ok(log_path) = std::env::var(env_var)
+        && let Ok(file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&log_path)
-        {
-            let _ = tracing_subscriber::fmt()
-                .with_writer(file)
-                .with_env_filter(&level)
-                .with_ansi(false)
-                .try_init();
-            eprintln!("[heren-lsp] log a archivo: {log_path} (level={level})");
-        }
+    {
+        let _ = tracing_subscriber::fmt()
+            .with_writer(file)
+            .with_env_filter(&level)
+            .with_ansi(false)
+            .try_init();
+        eprintln!("[heren-lsp] log a archivo: {log_path} (level={level})");
     }
 }

@@ -527,14 +527,14 @@ mod tests {
         let dirty = r.dirty_scenes("D:/proj").await;
         assert_eq!(dirty, vec!["res://b.tscn"]);
         r.clean_dirty("D:/proj", "res://b.tscn").await;
-        assert!(r.dirty_scenes("D:/proj").await.is_empty());
+        assert_eq!(r.dirty_scenes("D:/proj").await, Vec::<String>::new());
     }
 
     #[tokio::test]
     async fn dirty_tracking_ignores_empty_scene() {
         let r = EditorRegistry::new();
         r.mark_dirty("D:/proj", "").await;
-        assert!(r.dirty_scenes("D:/proj").await.is_empty());
+        assert_eq!(r.dirty_scenes("D:/proj").await, Vec::<String>::new());
     }
 
     #[tokio::test]
@@ -547,7 +547,7 @@ mod tests {
         assert!(dirty.is_some());
         assert_eq!(dirty.unwrap(), vec!["res://a.tscn"]);
         // Tras el cierre inesperado, las dirty pasan al flag (no quedan activas).
-        assert!(r.dirty_scenes("D:/proj").await.is_empty());
+        assert_eq!(r.dirty_scenes("D:/proj").await, Vec::<String>::new());
         r.clear_unexpected_close("D:/proj").await;
         assert!(r.unexpected_close("D:/proj").await.is_none());
     }
