@@ -78,6 +78,10 @@ crates/heren-server/target/
 .env.*
 !.env.example
 
+# Config local de cargo por maquina (linker MSVC de este equipo); en CI
+# rompe la compilacion, asi que nunca se versiona.
+.cargo/
+
 # Documentacion interna: no se publica (roadmaps, auditorias, memoria del agente)
 AGENTS.md
 banner.md
