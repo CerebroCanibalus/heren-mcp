@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Sanity check sintáctico de archivos .gd."""
+
 import sys
 from pathlib import Path
 
+
 def check(path: Path):
-    text = path.read_text(encoding='utf-8')
+    text = path.read_text(encoding="utf-8")
     stack = []
-    pairs = {'(': ')', '[': ']', '{': '}'}
+    pairs = {"(": ")", "[": "]", "{": "}"}
     in_string = False
     string_char = None
     in_line_comment = False
@@ -18,7 +20,7 @@ def check(path: Path):
     while i < len(text):
         c = text[i]
         col += 1
-        if c == '\n':
+        if c == "\n":
             line += 1
             col = 0
             in_line_comment = False
@@ -28,7 +30,7 @@ def check(path: Path):
             i += 1
             continue
         if in_block_comment:
-            if c == '*' and i + 1 < len(text) and text[i + 1] == '/':
+            if c == "*" and i + 1 < len(text) and text[i + 1] == "/":
                 in_block_comment = False
                 col += 1
                 i += 2
@@ -36,7 +38,7 @@ def check(path: Path):
             i += 1
             continue
         if in_string:
-            if c == '\\' and i + 1 < len(text) and string_char in ('"', "'"):
+            if c == "\\" and i + 1 < len(text) and string_char in ('"', "'"):
                 col += 1
                 i += 2
                 continue
@@ -49,11 +51,11 @@ def check(path: Path):
             string_char = c
             i += 1
             continue
-        if c == '/' and i + 1 < len(text) and text[i + 1] == '/':
+        if c == "/" and i + 1 < len(text) and text[i + 1] == "/":
             in_line_comment = True
             i += 2
             continue
-        if c == '/' and i + 1 < len(text) and text[i + 1] == '*':
+        if c == "/" and i + 1 < len(text) and text[i + 1] == "*":
             in_block_comment = True
             i += 2
             continue
@@ -63,33 +65,36 @@ def check(path: Path):
             continue
         if c in pairs.values():
             if not stack:
-                errors.append("linea {}:{} cierra {} sin abrir".format(line, col, c))
+                errors.append(f"linea {line}:{col} cierra {c} sin abrir")
             else:
                 open_c, open_line, open_col = stack.pop()
                 if pairs[open_c] != c:
-                    errors.append("linea {}:{} '{}' no cierra '{}' abierto en {}:{}".format(line, col, c, open_c, open_line, open_col))
+                    errors.append(
+                        f"linea {line}:{col} '{c}' no cierra '{open_c}' abierto en {open_line}:{open_col}"
+                    )
             i += 1
             continue
         i += 1
     if stack:
         for open_c, open_line, open_col in stack:
-            errors.append("{} abierto en {}:{} sin cerrar".format(open_c, open_line, open_col))
+            errors.append(f"{open_c} abierto en {open_line}:{open_col} sin cerrar")
     return errors
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     root = Path(sys.argv[1])
-    only_plugin = '--only-plugin' in sys.argv
-    files = sorted(root.rglob('*.gd'))
+    only_plugin = "--only-plugin" in sys.argv
+    files = sorted(root.rglob("*.gd"))
     failed = 0
     for f in files:
-        if only_plugin and 'addons/heren' not in str(f):
+        if only_plugin and "addons/heren" not in str(f):
             continue
         errs = check(f)
         if errs:
-            print('\nFALLA:', f)
+            print("\nFALLA:", f)
             for e in errs[:10]:
-                print(' ', e)
+                print(" ", e)
             failed += 1
         else:
-            print('OK', f)
-    print('\n' + ('TODOS OK' if failed == 0 else '{} archivos con error'.format(failed)))
+            print("OK", f)
+    print("\n" + ("TODOS OK" if failed == 0 else f"{failed} archivos con error"))

@@ -1,0 +1,35 @@
+name: Bug report
+description: Something behaves wrong (server, plugin, runtime or scripts)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. A minimal reproduction (project layout, Godot version, exact call) speeds everything up.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Observed behavior versus expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      description: Steps, worker code or tool arguments involved. Redact paths with your username.
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: "Heren version, Godot version, MCP client (OpenCode/Claude/Cursor/…), OS."
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or receipts
+      description: Relevant output_tail, editor errors or receipt JSON. No secrets, please.

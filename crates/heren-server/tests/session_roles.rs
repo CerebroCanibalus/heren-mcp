@@ -2,11 +2,11 @@
 //! Valida que el registry no colisiona y que el routing por rol es estable
 //! mientras el usuario "hace cosas" en su ventana.
 
-use futures::channel::mpsc;
 use futures::StreamExt;
-use heren_server::registry::EditorChannel;
+use futures::channel::mpsc;
 use heren_server::EditorRegistry;
 use heren_server::editor::GodotReady;
+use heren_server::registry::EditorChannel;
 
 #[tokio::test]
 async fn two_editors_same_project_different_roles_coexist() {
@@ -31,12 +31,19 @@ async fn two_editors_same_project_different_roles_coexist() {
     let key_agent = r.register(ready_agent, tx_agent).await;
 
     assert!(key_user.contains("user"), "key_user debe contener role");
-    assert!(key_agent.contains("agent:test"), "key_agent debe contener role");
+    assert!(
+        key_agent.contains("agent:test"),
+        "key_agent debe contener role"
+    );
     assert_ne!(key_user, key_agent, "claves compuestas deben ser distintas");
 
     // connected_projects deduplica
     let projects = r.connected_projects().await;
-    assert_eq!(projects, vec!["D:/game"], "un solo proyecto aunque dos roles");
+    assert_eq!(
+        projects,
+        vec!["D:/game"],
+        "un solo proyecto aunque dos roles"
+    );
 
     // connected_editors lista ambos
     let editors = r.connected_editors().await;
@@ -56,7 +63,10 @@ async fn two_editors_same_project_different_roles_coexist() {
 
     // unregister solo el agent, user queda vivo (estabilidad mientras usuario hace cosas)
     r.unregister_role("D:/game", "agent:test").await;
-    assert!(r.has_editor("D:/game").await, "user debe seguir vivo tras quitar agent");
+    assert!(
+        r.has_editor("D:/game").await,
+        "user debe seguir vivo tras quitar agent"
+    );
     assert!(!r.has_editor_with_role("D:/game", "agent:test").await);
     assert!(r.has_editor_with_role("D:/game", "user").await);
 
@@ -94,13 +104,19 @@ async fn call_tool_routing_by_role_is_stable() {
     // call_tool sin rol debe ir al user (compatibilidad)
     let h_user = tokio::spawn({
         let r = r.clone();
-        async move { r.call_tool("node/add", serde_json::json!({}), "D:/game").await }
+        async move {
+            r.call_tool("node/add", serde_json::json!({}), "D:/game")
+                .await
+        }
     });
     // Debe llegar al rx_user, no al agent
     let req_user = rx_user.next().await.expect("request debe llegar a user");
     // Asegurar que agent no recibió nada (con timeout corto)
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert!(rx_agent.try_next().is_err() || rx_agent.try_next().unwrap().is_none(), "agent no debe recibir call sin rol");
+    assert!(
+        rx_agent.try_recv().is_err(),
+        "agent no debe recibir call sin rol"
+    );
 
     // Resolver y verificar que call_tool se desbloquea
     let id = match req_user {
@@ -119,8 +135,13 @@ async fn call_tool_routing_by_role_is_stable() {
     let h_agent = tokio::spawn({
         let r = r.clone();
         async move {
-            r.call_tool_with_role("node/add", serde_json::json!({}), "D:/game", Some("agent:worker"))
-                .await
+            r.call_tool_with_role(
+                "node/add",
+                serde_json::json!({}),
+                "D:/game",
+                Some("agent:worker"),
+            )
+            .await
         }
     });
     let req_agent = rx_agent.next().await.expect("request debe llegar a agent");

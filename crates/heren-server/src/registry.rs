@@ -98,7 +98,11 @@ impl EditorRegistry {
         tx: mpsc::UnboundedSender<EditorChannel>,
     ) -> String {
         let role = ready.role.clone().unwrap_or_else(|| "user".to_string());
-        let role = if role.trim().is_empty() { "user".to_string() } else { role };
+        let role = if role.trim().is_empty() {
+            "user".to_string()
+        } else {
+            role
+        };
         let proj = normalize_project_path(&ready.project_path);
         let key = make_key(&proj, &role);
         self.register_ctrl(key, proj, role, tx, ready.plugin_version.clone())
@@ -136,7 +140,12 @@ impl EditorRegistry {
         } else {
             let proj = normalize_project_path(project_path);
             let mut state = self.state.lock().await;
-            let keys: Vec<String> = state.editors.keys().filter(|k| parse_key(k).0 == proj).cloned().collect();
+            let keys: Vec<String> = state
+                .editors
+                .keys()
+                .filter(|k| parse_key(k).0 == proj)
+                .cloned()
+                .collect();
             for k in keys {
                 state.editors.remove(&k);
             }
@@ -185,7 +194,17 @@ impl EditorRegistry {
     /// Lista detallada de editores conectados (Fase S): cada entrada con project_path, role, version.
     pub async fn connected_editors(&self) -> Vec<(String, String, Option<String>)> {
         let state = self.state.lock().await;
-        let mut out: Vec<(String, String, Option<String>)> = state.editors.values().map(|h| (h.project_path.clone(), h.role.clone(), h.plugin_version.clone())).collect();
+        let mut out: Vec<(String, String, Option<String>)> = state
+            .editors
+            .values()
+            .map(|h| {
+                (
+                    h.project_path.clone(),
+                    h.role.clone(),
+                    h.plugin_version.clone(),
+                )
+            })
+            .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
         out
     }
@@ -331,7 +350,8 @@ impl EditorRegistry {
         args: Value,
         project_path: &str,
     ) -> Result<Value, String> {
-        self.call_tool_with_role(tool_name, args, project_path, None).await
+        self.call_tool_with_role(tool_name, args, project_path, None)
+            .await
     }
 
     /// Envía `tools/call` al editor con rol específico (Fase S — agente visible).
@@ -363,7 +383,11 @@ impl EditorRegistry {
             }
             if let Some(r) = role {
                 let key = make_key(&proj, r);
-                state.editors.get(&key).map(|h| h.tx.clone()).ok_or_else(|| format!("no editor connected: {proj} (role={r})"))?
+                state
+                    .editors
+                    .get(&key)
+                    .map(|h| h.tx.clone())
+                    .ok_or_else(|| format!("no editor connected: {proj} (role={r})"))?
             } else {
                 // Sin rol: prioriza user, luego cualquiera del proyecto
                 let key_user = make_key(&proj, "user");

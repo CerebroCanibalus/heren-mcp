@@ -1,7 +1,7 @@
 //! Scene Coder — Deterministic translator: ScenePlan → MCP calls
 //! Zero-LLM for common operations (like MAC's _plan_to_code)
 
-use crate::scene_tool::schemas::{ScenePlan, SceneContext, SceneStep, Vector3, Transform3D};
+use crate::scene_tool::schemas::{SceneContext, ScenePlan, SceneStep, Transform3D, Vector3};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -38,19 +38,48 @@ impl SceneCoder {
 
         // Primera pasada: AddNode → registra poses.
         for step in &plan.steps {
-            if let SceneStep::AddNode { name, parent, local_pos, local_rot, local_scale, .. } = step {
-                let path = if parent == "." { name.clone() } else { format!("{parent}/{name}") };
-                last_posed.insert(path, Poses {
-                    position: local_pos.clone(),
-                    rotation: local_rot.clone(),
-                    scale: local_scale.clone(),
-                });
+            if let SceneStep::AddNode {
+                name,
+                parent,
+                local_pos,
+                local_rot,
+                local_scale,
+                ..
+            } = step
+            {
+                let path = if parent == "." {
+                    name.clone()
+                } else {
+                    format!("{parent}/{name}")
+                };
+                last_posed.insert(
+                    path,
+                    Poses {
+                        position: local_pos.clone(),
+                        rotation: local_rot.clone(),
+                        scale: local_scale.clone(),
+                    },
+                );
             }
         }
 
         for step in &plan.steps {
             match step {
-                SceneStep::AddNode { id, node_type, name, parent, workplane, local_pos, local_rot, local_scale, resource_path, script_path, template, template_params, properties } => {
+                SceneStep::AddNode {
+                    id,
+                    node_type,
+                    name,
+                    parent,
+                    workplane,
+                    local_pos,
+                    local_rot,
+                    local_scale,
+                    resource_path,
+                    script_path,
+                    template,
+                    template_params,
+                    properties,
+                } => {
                     // 🚨 node/add SOLO aplica `properties` (dict) + script:
                     // position/rotation/scale/recurso van DENTRO de properties
                     // (2026-08-24 — antes se emitían como args sueltos que el
@@ -65,7 +94,8 @@ impl SceneCoder {
                         props["position"] = serde_json::to_value(local_pos).unwrap_or(Value::Null);
                     }
                     if local_rot.x != 0.0 || local_rot.y != 0.0 || local_rot.z != 0.0 {
-                        props["rotation_degrees"] = serde_json::to_value(local_rot).unwrap_or(Value::Null);
+                        props["rotation_degrees"] =
+                            serde_json::to_value(local_rot).unwrap_or(Value::Null);
                     }
                     #[allow(clippy::float_cmp)]
                     if local_scale.x != 1.0 || local_scale.y != 1.0 || local_scale.z != 1.0 {
@@ -111,16 +141,23 @@ impl SceneCoder {
                                 "properties": Value::Object(tmpl_props),
                                 "scene_path": plan.scene_path,
                             }),
-                            description: format!("Instantiate template '{tmpl}' as '{name}' under '{parent}'"),
+                            description: format!(
+                                "Instantiate template '{tmpl}' as '{name}' under '{parent}'"
+                            ),
                         });
                     } else {
                         let zero = Vector3::default();
                         let has_offset = plan.workplane_offset != zero;
-                        let global_pos = context.resolve_local_to_global(local_pos, workplane, &plan.workplane_offset);
+                        let global_pos = context.resolve_local_to_global(
+                            local_pos,
+                            workplane,
+                            &plan.workplane_offset,
+                        );
                         let desc_pos = (global_pos.x, global_pos.y, global_pos.z);
                         // posición si hay local != 0 O el plan tiene offset
                         if *local_pos != zero || has_offset {
-                            props["position"] = serde_json::to_value(global_pos).unwrap_or(Value::Null);
+                            props["position"] =
+                                serde_json::to_value(global_pos).unwrap_or(Value::Null);
                         }
                         calls.push(MCPCall {
                             step_id: id.clone(),
@@ -133,12 +170,25 @@ impl SceneCoder {
                                 "properties": props,
                                 "scene_path": plan.scene_path,
                             }),
-                            description: format!("Add {} '{}' under '{}' at ({:.1}, {:.1}, {:.1})", node_type, name, parent, desc_pos.0, desc_pos.1, desc_pos.2),
+                            description: format!(
+                                "Add {} '{}' under '{}' at ({:.1}, {:.1}, {:.1})",
+                                node_type, name, parent, desc_pos.0, desc_pos.1, desc_pos.2
+                            ),
                         });
                     }
                 }
-                
-                SceneStep::SetTransform { id: _, node_path, position, rotation, scale, transform, anchors, offsets, anchors_preset } => {
+
+                SceneStep::SetTransform {
+                    id: _,
+                    node_path,
+                    position,
+                    rotation,
+                    scale,
+                    transform,
+                    anchors,
+                    offsets,
+                    anchors_preset,
+                } => {
                     let mut props = serde_json::Map::new();
                     // P-M10: si este nodo se acaba de añadir con local_pos y el
                     // SetTransform NO cambia nada, omitimos position/rotation/scale
@@ -148,63 +198,118 @@ impl SceneCoder {
 
                     if let Some(pos) = position {
                         if !skip_pose || last.is_none_or(|p| p.position != *pos) {
-                            props.insert("position".to_string(), serde_json::to_value(pos).unwrap_or(Value::Null));
+                            props.insert(
+                                "position".to_string(),
+                                serde_json::to_value(pos).unwrap_or(Value::Null),
+                            );
                         }
                     }
                     if let Some(rot) = rotation {
                         if !skip_pose || last.is_none_or(|p| p.rotation != *rot) {
-                            props.insert("rotation".to_string(), serde_json::to_value(rot).unwrap_or(Value::Null));
+                            props.insert(
+                                "rotation".to_string(),
+                                serde_json::to_value(rot).unwrap_or(Value::Null),
+                            );
                         }
                     }
                     if let Some(scl) = scale {
                         if !skip_pose || last.is_none_or(|p| p.scale != *scl) {
-                            props.insert("scale".to_string(), serde_json::to_value(scl).unwrap_or(Value::Null));
+                            props.insert(
+                                "scale".to_string(),
+                                serde_json::to_value(scl).unwrap_or(Value::Null),
+                            );
                         }
                     }
                     if let Some(t) = transform {
-                        props.insert("transform".to_string(), serde_json::to_value(t).unwrap_or(Value::Null));
+                        props.insert(
+                            "transform".to_string(),
+                            serde_json::to_value(t).unwrap_or(Value::Null),
+                        );
                     }
                     if let Some(a) = anchors {
-                        props.insert("anchor_left".to_string(), Value::Number(serde_json::Number::from_f64(f64::from(a.left)).unwrap()));
-                        props.insert("anchor_top".to_string(), Value::Number(serde_json::Number::from_f64(f64::from(a.top)).unwrap()));
-                        props.insert("anchor_right".to_string(), Value::Number(serde_json::Number::from_f64(f64::from(a.right)).unwrap()));
-                        props.insert("anchor_bottom".to_string(), Value::Number(serde_json::Number::from_f64(f64::from(a.bottom)).unwrap()));
+                        props.insert(
+                            "anchor_left".to_string(),
+                            Value::Number(serde_json::Number::from_f64(f64::from(a.left)).unwrap()),
+                        );
+                        props.insert(
+                            "anchor_top".to_string(),
+                            Value::Number(serde_json::Number::from_f64(f64::from(a.top)).unwrap()),
+                        );
+                        props.insert(
+                            "anchor_right".to_string(),
+                            Value::Number(
+                                serde_json::Number::from_f64(f64::from(a.right)).unwrap(),
+                            ),
+                        );
+                        props.insert(
+                            "anchor_bottom".to_string(),
+                            Value::Number(
+                                serde_json::Number::from_f64(f64::from(a.bottom)).unwrap(),
+                            ),
+                        );
                     }
                     if let Some(o) = offsets {
-                        props.insert("offset_left".to_string(), Value::Number(serde_json::Number::from_f64(f64::from(o.left)).unwrap()));
-                        props.insert("offset_top".to_string(), Value::Number(serde_json::Number::from_f64(f64::from(o.top)).unwrap()));
-                        props.insert("offset_right".to_string(), Value::Number(serde_json::Number::from_f64(f64::from(o.right)).unwrap()));
-                        props.insert("offset_bottom".to_string(), Value::Number(serde_json::Number::from_f64(f64::from(o.bottom)).unwrap()));
+                        props.insert(
+                            "offset_left".to_string(),
+                            Value::Number(serde_json::Number::from_f64(f64::from(o.left)).unwrap()),
+                        );
+                        props.insert(
+                            "offset_top".to_string(),
+                            Value::Number(serde_json::Number::from_f64(f64::from(o.top)).unwrap()),
+                        );
+                        props.insert(
+                            "offset_right".to_string(),
+                            Value::Number(
+                                serde_json::Number::from_f64(f64::from(o.right)).unwrap(),
+                            ),
+                        );
+                        props.insert(
+                            "offset_bottom".to_string(),
+                            Value::Number(
+                                serde_json::Number::from_f64(f64::from(o.bottom)).unwrap(),
+                            ),
+                        );
                     }
                     if let Some(preset) = anchors_preset {
-                        props.insert("anchors_preset".to_string(), Value::Number((*preset).into()));
+                        props.insert(
+                            "anchors_preset".to_string(),
+                            Value::Number((*preset).into()),
+                        );
                     }
 
                     if !props.is_empty() {
                         // Batch set_props by node_path
-                        node_props_batch.entry(node_path.clone())
+                        node_props_batch
+                            .entry(node_path.clone())
                             .or_insert_with(|| Value::Object(serde_json::Map::new()))
                             .as_object_mut()
                             .unwrap()
                             .extend(props);
                     }
                 }
-                
-                SceneStep::AddResource { id, resource_type, path, properties, template } => {
+
+                SceneStep::AddResource {
+                    id,
+                    resource_type,
+                    path,
+                    properties,
+                    template,
+                } => {
                     let mut args = serde_json::json!({
                         "action": "create",
                         "resource_type": resource_type,
                         "resource_path": path,
                         "scene_path": plan.scene_path,
                     });
-                    
+
                     if !properties.is_empty() {
-                        args["properties"] = serde_json::to_value(properties).unwrap_or(Value::Null);
+                        args["properties"] =
+                            serde_json::to_value(properties).unwrap_or(Value::Null);
                     }
                     if let Some(tmpl) = template {
                         args["template"] = Value::String(tmpl.clone());
                     }
-                    
+
                     calls.push(MCPCall {
                         step_id: id.clone(),
                         tool: "resource".to_string(),
@@ -212,8 +317,14 @@ impl SceneCoder {
                         description: format!("Create resource '{resource_type}' at '{path}'"),
                     });
                 }
-                
-                SceneStep::ConnectSignal { id, from_node, signal_name, to_node, method } => {
+
+                SceneStep::ConnectSignal {
+                    id,
+                    from_node,
+                    signal_name,
+                    to_node,
+                    method,
+                } => {
                     calls.push(MCPCall {
                         step_id: id.clone(),
                         tool: "signal".to_string(),
@@ -225,11 +336,19 @@ impl SceneCoder {
                             "method": method,
                             "scene_path": plan.scene_path,
                         }),
-                        description: format!("Connect {from_node}::{signal_name} -> {to_node}::{method}"),
+                        description: format!(
+                            "Connect {from_node}::{signal_name} -> {to_node}::{method}"
+                        ),
                     });
                 }
                 // Round-3: DisconnectSignal (P-M4).
-                SceneStep::DisconnectSignal { id, from_node, signal_name, to_node, method } => {
+                SceneStep::DisconnectSignal {
+                    id,
+                    from_node,
+                    signal_name,
+                    to_node,
+                    method,
+                } => {
                     calls.push(MCPCall {
                         step_id: id.clone(),
                         tool: "signal".to_string(),
@@ -241,13 +360,26 @@ impl SceneCoder {
                             "method": method,
                             "scene_path": plan.scene_path,
                         }),
-                        description: format!("Disconnect {from_node}::{signal_name} -> {to_node}::{method}"),
+                        description: format!(
+                            "Disconnect {from_node}::{signal_name} -> {to_node}::{method}"
+                        ),
                     });
                 }
-                
-                SceneStep::InstantiateTemplate { id, template, parent, workplane, local_pos, params } => {
-                    let global_pos = context.resolve_local_to_global(local_pos, workplane, &plan.workplane_offset);
-                    
+
+                SceneStep::InstantiateTemplate {
+                    id,
+                    template,
+                    parent,
+                    workplane,
+                    local_pos,
+                    params,
+                } => {
+                    let global_pos = context.resolve_local_to_global(
+                        local_pos,
+                        workplane,
+                        &plan.workplane_offset,
+                    );
+
                     calls.push(MCPCall {
                         step_id: id.clone(),
                         tool: "node".to_string(),
@@ -262,7 +394,7 @@ impl SceneCoder {
                         description: format!("Instantiate template '{template}' under '{parent}'"),
                     });
                 }
-                
+
                 SceneStep::RemoveNode { id, node_path } => {
                     calls.push(MCPCall {
                         step_id: id.clone(),
@@ -275,8 +407,13 @@ impl SceneCoder {
                         description: format!("Remove node '{node_path}'"),
                     });
                 }
-                
-                SceneStep::DuplicateNode { id, node_path, new_name, new_parent } => {
+
+                SceneStep::DuplicateNode {
+                    id,
+                    node_path,
+                    new_name,
+                    new_parent,
+                } => {
                     calls.push(MCPCall {
                         step_id: id.clone(),
                         tool: "node".to_string(),
@@ -292,11 +429,19 @@ impl SceneCoder {
                 }
                 // Fase 1: step genérico → MCPCall directo (sin transformación).
                 // El agente manda tool/action/args tal cual las conoce de tools/list.
-                SceneStep::Generic { id, tool, tool_action, args } => {
+                SceneStep::Generic {
+                    id,
+                    tool,
+                    tool_action,
+                    args,
+                } => {
                     let mut full_args = serde_json::to_value(args).unwrap_or(Value::Null);
                     if let Value::Object(ref mut map) = full_args {
                         map.insert("action".to_string(), Value::String(tool_action.clone()));
-                        map.insert("scene_path".to_string(), Value::String(plan.scene_path.clone()));
+                        map.insert(
+                            "scene_path".to_string(),
+                            Value::String(plan.scene_path.clone()),
+                        );
                     }
                     calls.push(MCPCall {
                         step_id: id.clone(),
@@ -306,7 +451,15 @@ impl SceneCoder {
                     });
                 }
                 // === Fase 2 — Animation typed steps ===
-                SceneStep::AddTrack { id, player_path, anim_name, track_type, node_path, property, skeleton_path } => {
+                SceneStep::AddTrack {
+                    id,
+                    player_path,
+                    anim_name,
+                    track_type,
+                    node_path,
+                    property,
+                    skeleton_path,
+                } => {
                     let mut args = serde_json::json!({
                         "action": "add_track",
                         "player_path": player_path,
@@ -330,7 +483,15 @@ impl SceneCoder {
                         description: format!("animation/add_track '{anim_name}' ({track_type})"),
                     });
                 }
-                SceneStep::AddKey { id, player_path, anim_name, track_idx, time, value, transition } => {
+                SceneStep::AddKey {
+                    id,
+                    player_path,
+                    anim_name,
+                    track_idx,
+                    time,
+                    value,
+                    transition,
+                } => {
                     calls.push(MCPCall {
                         step_id: id.clone(),
                         tool: "animation".to_string(),
@@ -344,11 +505,17 @@ impl SceneCoder {
                             "transition": transition,
                             "scene_path": plan.scene_path,
                         }),
-                        description: format!("animation/add_key '{anim_name}' track={track_idx} t={time}"),
+                        description: format!(
+                            "animation/add_key '{anim_name}' track={track_idx} t={time}"
+                        ),
                     });
                 }
                 // === Fase 2 — Animation typed steps (new) ===
-                SceneStep::CreateAnimationPlayer { id, node_path, player_name } => {
+                SceneStep::CreateAnimationPlayer {
+                    id,
+                    node_path,
+                    player_name,
+                } => {
                     calls.push(MCPCall {
                         step_id: id.clone(),
                         tool: "animation".to_string(),
@@ -358,10 +525,18 @@ impl SceneCoder {
                             "player_name": player_name,
                             "scene_path": plan.scene_path,
                         }),
-                        description: format!("animation/create_player '{player_name}' under '{node_path}'"),
+                        description: format!(
+                            "animation/create_player '{player_name}' under '{node_path}'"
+                        ),
                     });
                 }
-                SceneStep::CreateAnimation { id, player_path, anim_name, length, loop_mode } => {
+                SceneStep::CreateAnimation {
+                    id,
+                    player_path,
+                    anim_name,
+                    length,
+                    loop_mode,
+                } => {
                     let mut args = serde_json::json!({
                         "action": "create",
                         "player_path": player_path,
@@ -379,7 +554,11 @@ impl SceneCoder {
                         description: format!("animation/create '{anim_name}' length={length}s"),
                     });
                 }
-                SceneStep::SetAnimPlayerProps { id, player_path, properties } => {
+                SceneStep::SetAnimPlayerProps {
+                    id,
+                    player_path,
+                    properties,
+                } => {
                     let mut args = serde_json::json!({
                         "action": "update_props",
                         "player_path": player_path,
@@ -396,7 +575,12 @@ impl SceneCoder {
                         description: format!("animation/update_props '{player_path}'"),
                     });
                 }
-                SceneStep::DuplicateAnimation { id, player_path, source_anim, new_anim } => {
+                SceneStep::DuplicateAnimation {
+                    id,
+                    player_path,
+                    source_anim,
+                    new_anim,
+                } => {
                     calls.push(MCPCall {
                         step_id: id.clone(),
                         tool: "animation".to_string(),
@@ -410,7 +594,11 @@ impl SceneCoder {
                         description: format!("animation/duplicate '{source_anim}' → '{new_anim}'"),
                     });
                 }
-                SceneStep::RemoveAnimation { id, player_path, anim_name } => {
+                SceneStep::RemoveAnimation {
+                    id,
+                    player_path,
+                    anim_name,
+                } => {
                     calls.push(MCPCall {
                         step_id: id.clone(),
                         tool: "animation".to_string(),
@@ -424,7 +612,13 @@ impl SceneCoder {
                     });
                 }
                 // === Fase 2b — AnimationTree typed steps ===
-                SceneStep::CreateAnimationTree { id, node_path, tree_name, root_type, player_path } => {
+                SceneStep::CreateAnimationTree {
+                    id,
+                    node_path,
+                    tree_name,
+                    root_type,
+                    player_path,
+                } => {
                     // AnimationTree is a Node — create it via node/add.
                     calls.push(MCPCall {
                         step_id: id.clone(),
@@ -436,7 +630,9 @@ impl SceneCoder {
                             "parent_path": node_path,
                             "scene_path": plan.scene_path,
                         }),
-                        description: format!("node/add AnimationTree '{tree_name}' ({root_type}) under '{node_path}'"),
+                        description: format!(
+                            "node/add AnimationTree '{tree_name}' ({root_type}) under '{node_path}'"
+                        ),
                     });
                     // P-B5: si hay player_path, asigna tree.anim_player inmediatamente
                     // (evita que el tree quede huérfano).
@@ -450,11 +646,20 @@ impl SceneCoder {
                                 "player_path": pp,
                                 "scene_path": plan.scene_path,
                             }),
-                            description: format!("animation/tree_set_anim_player '{tree_name}' <- '{pp}'"),
+                            description: format!(
+                                "animation/tree_set_anim_player '{tree_name}' <- '{pp}'"
+                            ),
                         });
                     }
                 }
-                SceneStep::AddBlendNode { id, tree_path, node_name, node_type, animation, graph_position } => {
+                SceneStep::AddBlendNode {
+                    id,
+                    tree_path,
+                    node_name,
+                    node_type,
+                    animation,
+                    graph_position,
+                } => {
                     // P-B2: usa el handler real tree_add_blend_node (bt.add_node).
                     // Antes esto emitía tree_set_param con un dict falso → falla.
                     let mut args = serde_json::json!({
@@ -474,10 +679,19 @@ impl SceneCoder {
                         step_id: id.clone(),
                         tool: "animation".to_string(),
                         args,
-                        description: format!("animation/tree_add_blend_node '{node_name}' ({node_type})"),
+                        description: format!(
+                            "animation/tree_add_blend_node '{node_name}' ({node_type})"
+                        ),
                     });
                 }
-                SceneStep::ConnectBlendNodes { id, tree_path, from_node, from_port, to_node, to_port: _ } => {
+                SceneStep::ConnectBlendNodes {
+                    id,
+                    tree_path,
+                    from_node,
+                    from_port,
+                    to_node,
+                    to_port: _,
+                } => {
                     // P-B3: usa el handler real tree_connect_blend_nodes (bt.connect_node).
                     // Godot 4 acepta 3 args (to_port lo asigna el tree); el
                     // cuarto argumento se ignora silenciosamente.
@@ -495,7 +709,11 @@ impl SceneCoder {
                         description: format!("connect '{from_node}':{from_port} → '{to_node}'"),
                     });
                 }
-                SceneStep::SetTreeRoot { id, tree_path, root_node } => {
+                SceneStep::SetTreeRoot {
+                    id,
+                    tree_path,
+                    root_node,
+                } => {
                     calls.push(MCPCall {
                         step_id: id.clone(),
                         tool: "node_props".to_string(),
@@ -509,7 +727,12 @@ impl SceneCoder {
                         description: format!("set tree_root = '{root_node}'"),
                     });
                 }
-                SceneStep::SetTreeParam { id, tree_path, param_name, value } => {
+                SceneStep::SetTreeParam {
+                    id,
+                    tree_path,
+                    param_name,
+                    value,
+                } => {
                     calls.push(MCPCall {
                         step_id: id.clone(),
                         tool: "animation".to_string(),
@@ -524,7 +747,11 @@ impl SceneCoder {
                     });
                 }
                 // Round-3: SetTreeActive (P-M12).
-                SceneStep::SetTreeActive { id, tree_path, active } => {
+                SceneStep::SetTreeActive {
+                    id,
+                    tree_path,
+                    active,
+                } => {
                     calls.push(MCPCall {
                         step_id: id.clone(),
                         tool: "animation".to_string(),
@@ -542,7 +769,13 @@ impl SceneCoder {
                 // Si llega como GenericStep, el coder lo trata igual — este
                 // step tipado evita ambigüedad.
                 // === Fase 3 — Skeleton typed steps ===
-                SceneStep::AddBone { id, skeleton_path, bone_name, parent_bone, rest_transform } => {
+                SceneStep::AddBone {
+                    id,
+                    skeleton_path,
+                    bone_name,
+                    parent_bone,
+                    rest_transform,
+                } => {
                     let mut args = serde_json::json!({
                         "action": "skeleton_add_bone",
                         "skeleton_path": skeleton_path,
@@ -562,7 +795,12 @@ impl SceneCoder {
                         description: format!("skeleton/add_bone '{bone_name}'"),
                     });
                 }
-                SceneStep::SetBoneRest { id, skeleton_path, bone_name, rest_transform } => {
+                SceneStep::SetBoneRest {
+                    id,
+                    skeleton_path,
+                    bone_name,
+                    rest_transform,
+                } => {
                     calls.push(MCPCall {
                         step_id: id.clone(),
                         tool: "skeleton".to_string(),
@@ -577,9 +815,19 @@ impl SceneCoder {
                     });
                 }
                 // === Fase C — Skeleton typed steps (new) ===
-                SceneStep::CreateSkeleton { id, node_path, dimension, skeleton_name, bones } => {
+                SceneStep::CreateSkeleton {
+                    id,
+                    node_path,
+                    dimension,
+                    skeleton_name,
+                    bones,
+                } => {
                     // Skeleton is a Node — create it via node/add.
-                    let node_type = if dimension == "2d" { "Skeleton2D" } else { "Skeleton3D" };
+                    let node_type = if dimension == "2d" {
+                        "Skeleton2D"
+                    } else {
+                        "Skeleton3D"
+                    };
                     calls.push(MCPCall {
                         step_id: id.clone(),
                         tool: "node".to_string(),
@@ -590,7 +838,9 @@ impl SceneCoder {
                             "parent_path": node_path,
                             "scene_path": plan.scene_path,
                         }),
-                        description: format!("node/add {node_type} '{skeleton_name}' under '{node_path}'"),
+                        description: format!(
+                            "node/add {node_type} '{skeleton_name}' under '{node_path}'"
+                        ),
                     });
                     // If bones are provided, create them sequentially.
                     for bone in bones {
@@ -626,11 +876,18 @@ impl SceneCoder {
                             step_id: id.clone(),
                             tool: "skeleton".to_string(),
                             args: bone_args,
-                            description: format!("skeleton/add_bone '{bone_name}' → '{skeleton_name}'"),
+                            description: format!(
+                                "skeleton/add_bone '{bone_name}' → '{skeleton_name}'"
+                            ),
                         });
                     }
                 }
-                SceneStep::SetBonePose { id, skeleton_path, bone_name, pose } => {
+                SceneStep::SetBonePose {
+                    id,
+                    skeleton_path,
+                    bone_name,
+                    pose,
+                } => {
                     calls.push(MCPCall {
                         step_id: id.clone(),
                         tool: "skeleton".to_string(),
@@ -644,7 +901,13 @@ impl SceneCoder {
                         description: format!("skeleton/set_pose '{bone_name}'"),
                     });
                 }
-                SceneStep::CreateIK { id, skeleton_path, ik_name, dimension, properties } => {
+                SceneStep::CreateIK {
+                    id,
+                    skeleton_path,
+                    ik_name,
+                    dimension,
+                    properties,
+                } => {
                     let mut args = serde_json::json!({
                         "action": "skeleton_ik",
                         "skeleton_path": skeleton_path,
@@ -665,7 +928,11 @@ impl SceneCoder {
                         description: format!("skeleton/ik '{ik_name}' ({dimension})"),
                     });
                 }
-                SceneStep::SetSkin { id, mesh_path, skeleton_path } => {
+                SceneStep::SetSkin {
+                    id,
+                    mesh_path,
+                    skeleton_path,
+                } => {
                     // SetSkin via skeleton/skin action.
                     calls.push(MCPCall {
                         step_id: id.clone(),
@@ -676,11 +943,17 @@ impl SceneCoder {
                             "mesh_path": mesh_path,
                             "scene_path": plan.scene_path,
                         }),
-                        description: format!("skeleton/skin mesh='{mesh_path}' → skeleton='{skeleton_path}'"),
+                        description: format!(
+                            "skeleton/skin mesh='{mesh_path}' → skeleton='{skeleton_path}'"
+                        ),
                     });
                 }
                 // Round-3 (2026-09-03): RemoveBone + AttachBone.
-                SceneStep::RemoveBone { id, skeleton_path, bone_name } => {
+                SceneStep::RemoveBone {
+                    id,
+                    skeleton_path,
+                    bone_name,
+                } => {
                     calls.push(MCPCall {
                         step_id: id.clone(),
                         tool: "skeleton".to_string(),
@@ -693,7 +966,15 @@ impl SceneCoder {
                         description: format!("skeleton/remove_bone '{bone_name}'"),
                     });
                 }
-                SceneStep::AttachBone { id, parent_path, bone_name, bone_idx, node_name, mesh_path, offset } => {
+                SceneStep::AttachBone {
+                    id,
+                    parent_path,
+                    bone_name,
+                    bone_idx,
+                    node_name,
+                    mesh_path,
+                    offset,
+                } => {
                     let mut args = serde_json::json!({
                         "action": "skeleton_attachment",
                         "skeleton_path": parent_path,
@@ -716,11 +997,17 @@ impl SceneCoder {
                         step_id: id.clone(),
                         tool: "skeleton".to_string(),
                         args,
-                        description: format!("skeleton/attach bone='{bone_name}' under '{parent_path}'"),
+                        description: format!(
+                            "skeleton/attach bone='{bone_name}' under '{parent_path}'"
+                        ),
                     });
                 }
                 // === Fase 4 — Script/Shader typed steps ===
-                SceneStep::AttachScript { id, node_path, script_path } => {
+                SceneStep::AttachScript {
+                    id,
+                    node_path,
+                    script_path,
+                } => {
                     calls.push(MCPCall {
                         step_id: id.clone(),
                         tool: "node".to_string(),
@@ -733,7 +1020,12 @@ impl SceneCoder {
                         description: format!("attach script '{script_path}' to '{node_path}'"),
                     });
                 }
-                SceneStep::CreateShader { id, shader_path, shader_type, code } => {
+                SceneStep::CreateShader {
+                    id,
+                    shader_path,
+                    shader_type,
+                    code,
+                } => {
                     calls.push(MCPCall {
                         step_id: id.clone(),
                         tool: "shader".to_string(),
@@ -746,7 +1038,12 @@ impl SceneCoder {
                         description: format!("shader/create '{shader_path}' ({shader_type})"),
                     });
                 }
-                SceneStep::SetShaderUniform { id, node_path, uniform_name, value } => {
+                SceneStep::SetShaderUniform {
+                    id,
+                    node_path,
+                    uniform_name,
+                    value,
+                } => {
                     calls.push(MCPCall {
                         step_id: id.clone(),
                         tool: "shader".to_string(),
@@ -762,7 +1059,7 @@ impl SceneCoder {
                 }
             }
         }
-        
+
         // Emit batched set_props calls
         for (node_path, props) in node_props_batch {
             if let Value::Object(map) = props {
@@ -781,7 +1078,7 @@ impl SceneCoder {
                 }
             }
         }
-        
+
         calls
     }
 }
@@ -790,14 +1087,18 @@ impl SceneCoder {
 mod tests {
     use super::*;
     use crate::scene_tool::schemas::*;
-    
+
     #[test]
     fn test_plan_to_calls_basic() {
         let plan = ScenePlan {
             plan_id: "test-1".to_string(),
             scene_path: "res://test.tscn".to_string(),
             workplane: Workplane::XZ,
-            workplane_offset: Vector3 { x: 0.0, y: 1.0, z: 0.0 },
+            workplane_offset: Vector3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            },
             steps: vec![
                 SceneStep::AddNode {
                     id: "s1".to_string(),
@@ -805,7 +1106,11 @@ mod tests {
                     name: "Robot".to_string(),
                     parent: ".".to_string(),
                     workplane: Workplane::XZ,
-                    local_pos: Vector3 { x: 0.0, y: 0.0, z: 0.0 },
+                    local_pos: Vector3 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
                     local_rot: Vector3::default(),
                     local_scale: Vector3::default(),
                     resource_path: None,
@@ -820,9 +1125,17 @@ mod tests {
                     name: "Body".to_string(),
                     parent: "Robot".to_string(),
                     workplane: Workplane::XZ,
-                    local_pos: Vector3 { x: 0.0, y: 0.0, z: 0.0 },
+                    local_pos: Vector3 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
                     local_rot: Vector3::default(),
-                    local_scale: Vector3 { x: 1.0, y: 2.0, z: 1.0 },
+                    local_scale: Vector3 {
+                        x: 1.0,
+                        y: 2.0,
+                        z: 1.0,
+                    },
                     resource_path: None,
                     script_path: None,
                     template: None,
@@ -833,31 +1146,35 @@ mod tests {
             verification: vec![],
             key_dimensions: HashMap::new(),
         };
-        
+
         let context = SceneContext {
             scene_path: "res://test.tscn".to_string(),
             root_name: "Main".to_string(),
             root_type: "Node3D".to_string(),
             workplane: Workplane::XZ,
-            workplane_offset: Vector3 { x: 0.0, y: 1.0, z: 0.0 },
+            workplane_offset: Vector3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            },
             bbox: AABB::default(),
             nodes: vec![],
             resources: vec![],
             scripts: vec![],
             plan_schema: Value::Null,
         };
-        
+
         let calls = SceneCoder::plan_to_mcp_calls(&plan, &context);
-        
+
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].tool, "node");
         assert_eq!(calls[0].args["action"], "add");
         assert_eq!(calls[0].args["node_name"], "Robot");
-        
+
         // Second node should have position with workplane_offset applied
         assert_eq!(calls[1].args["properties"]["position"]["y"], 1.0); // workplane_offset.y = 1.0 (identidad)
     }
-    
+
     #[test]
     fn test_workplane_xy_ui() {
         let plan = ScenePlan {
@@ -865,27 +1182,29 @@ mod tests {
             scene_path: "res://test.tscn".to_string(),
             workplane: Workplane::XY,
             workplane_offset: Vector3::default(),
-            steps: vec![
-                SceneStep::AddNode {
-                    id: "s1".to_string(),
-                    node_type: "Control".to_string(),
-                    name: "HUD".to_string(),
-                    parent: "UI".to_string(),
-                    workplane: Workplane::XY,
-                    local_pos: Vector3 { x: 20.0, y: 20.0, z: 0.0 },
-                    local_rot: Vector3::default(),
-                    local_scale: Vector3::default(),
-                    resource_path: None,
-                    script_path: None,
-                    template: None,
-                    template_params: HashMap::new(),
-                    properties: HashMap::new(),
+            steps: vec![SceneStep::AddNode {
+                id: "s1".to_string(),
+                node_type: "Control".to_string(),
+                name: "HUD".to_string(),
+                parent: "UI".to_string(),
+                workplane: Workplane::XY,
+                local_pos: Vector3 {
+                    x: 20.0,
+                    y: 20.0,
+                    z: 0.0,
                 },
-            ],
+                local_rot: Vector3::default(),
+                local_scale: Vector3::default(),
+                resource_path: None,
+                script_path: None,
+                template: None,
+                template_params: HashMap::new(),
+                properties: HashMap::new(),
+            }],
             verification: vec![],
             key_dimensions: HashMap::new(),
         };
-        
+
         let context = SceneContext {
             scene_path: "res://test.tscn".to_string(),
             root_name: "Main".to_string(),
@@ -898,14 +1217,14 @@ mod tests {
             scripts: vec![],
             plan_schema: Value::Null,
         };
-        
+
         let calls = SceneCoder::plan_to_mcp_calls(&plan, &context);
-        
+
         assert_eq!(calls[0].args["properties"]["position"]["x"], 20.0);
         assert_eq!(calls[0].args["properties"]["position"]["y"], 20.0);
         assert_eq!(calls[0].args["properties"]["position"]["z"], 0.0);
     }
-    
+
     #[test]
     fn test_set_transform_batching() {
         let plan = ScenePlan {
@@ -917,9 +1236,17 @@ mod tests {
                 SceneStep::SetTransform {
                     id: "s1".to_string(),
                     node_path: "Robot/Body".to_string(),
-                    position: Some(Vector3 { x: 1.0, y: 2.0, z: 3.0 }),
+                    position: Some(Vector3 {
+                        x: 1.0,
+                        y: 2.0,
+                        z: 3.0,
+                    }),
                     rotation: None,
-                    scale: Some(Vector3 { x: 2.0, y: 2.0, z: 2.0 }),
+                    scale: Some(Vector3 {
+                        x: 2.0,
+                        y: 2.0,
+                        z: 2.0,
+                    }),
                     transform: None,
                     anchors: None,
                     offsets: None,
@@ -929,7 +1256,11 @@ mod tests {
                     id: "s2".to_string(),
                     node_path: "Robot/Body".to_string(),
                     position: None,
-                    rotation: Some(Vector3 { x: 0.0, y: 1.57, z: 0.0 }),
+                    rotation: Some(Vector3 {
+                        x: 0.0,
+                        y: 1.57,
+                        z: 0.0,
+                    }),
                     scale: None,
                     transform: None,
                     anchors: None,
@@ -940,14 +1271,14 @@ mod tests {
             verification: vec![],
             key_dimensions: HashMap::new(),
         };
-        
+
         let context = SceneContext::default();
         let calls = SceneCoder::plan_to_mcp_calls(&plan, &context);
-        
+
         // Should batch into single set_props call
         let set_props_calls: Vec<_> = calls.iter().filter(|c| c.tool == "node").collect();
         assert_eq!(set_props_calls.len(), 1);
-        
+
         let props = &set_props_calls[0].args["properties"];
         assert!(props["position"].is_object());
         assert!(props["scale"].is_object());
@@ -979,16 +1310,25 @@ mod tests {
         let calls = SceneCoder::plan_to_mcp_calls(&plan, &SceneContext::default());
         assert_eq!(calls.len(), 1);
         let args = &calls[0].args;
-        assert!(args.get("property").is_none(), "property vacío NO debe aparecer en JSON");
+        assert!(
+            args.get("property").is_none(),
+            "property vacío NO debe aparecer en JSON"
+        );
     }
 
     /// P-B13: AddNode con template mergea properties + template_params.
     #[test]
     fn test_add_node_template_merges_properties() {
         let mut template_params = HashMap::new();
-        template_params.insert("Fill.color".into(), serde_json::json!({"r":1.0,"g":0.0,"b":0.0,"a":1.0}));
+        template_params.insert(
+            "Fill.color".into(),
+            serde_json::json!({"r":1.0,"g":0.0,"b":0.0,"a":1.0}),
+        );
         let mut properties = HashMap::new();
-        properties.insert("modulate".into(), serde_json::json!({"r":1.0,"g":1.0,"b":1.0,"a":0.5}));
+        properties.insert(
+            "modulate".into(),
+            serde_json::json!({"r":1.0,"g":1.0,"b":1.0,"a":0.5}),
+        );
 
         let plan = ScenePlan {
             plan_id: "p2".into(),
@@ -1018,7 +1358,10 @@ mod tests {
         let props = &calls[0].args["properties"];
         // Ambos campos deben estar presentes.
         assert!(props.get("Fill.color").is_some(), "template_params pasaron");
-        assert!(props.get("modulate").is_some(), "properties del step pasaron");
+        assert!(
+            props.get("modulate").is_some(),
+            "properties del step pasaron"
+        );
     }
 
     /// P-B5: CreateAnimationTree con player_path emite 2 calls:
@@ -1138,7 +1481,11 @@ mod tests {
                     name: "Body".into(),
                     parent: "Robot".into(),
                     workplane: Workplane::XZ,
-                    local_pos: Vector3 { x: 1.0, y: 2.0, z: 3.0 },
+                    local_pos: Vector3 {
+                        x: 1.0,
+                        y: 2.0,
+                        z: 3.0,
+                    },
                     local_rot: Vector3::default(),
                     local_scale: Vector3::default(),
                     resource_path: None,
@@ -1150,7 +1497,11 @@ mod tests {
                 SceneStep::SetTransform {
                     id: "s2".into(),
                     node_path: "Robot/Body".into(),
-                    position: Some(Vector3 { x: 1.0, y: 2.0, z: 3.0 }),
+                    position: Some(Vector3 {
+                        x: 1.0,
+                        y: 2.0,
+                        z: 3.0,
+                    }),
                     rotation: None,
                     scale: None,
                     transform: None,
@@ -1185,7 +1536,11 @@ mod tests {
                     name: "Body".into(),
                     parent: "Robot".into(),
                     workplane: Workplane::XZ,
-                    local_pos: Vector3 { x: 0.0, y: 0.0, z: 0.0 },
+                    local_pos: Vector3 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
                     local_rot: Vector3::default(),
                     local_scale: Vector3::default(),
                     resource_path: None,
@@ -1197,7 +1552,11 @@ mod tests {
                 SceneStep::SetTransform {
                     id: "s2".into(),
                     node_path: "Robot/Body".into(),
-                    position: Some(Vector3 { x: 5.0, y: 0.0, z: 0.0 }),
+                    position: Some(Vector3 {
+                        x: 5.0,
+                        y: 0.0,
+                        z: 0.0,
+                    }),
                     rotation: None,
                     scale: None,
                     transform: None,
@@ -1210,7 +1569,11 @@ mod tests {
             key_dimensions: HashMap::new(),
         };
         let calls = SceneCoder::plan_to_mcp_calls(&plan, &SceneContext::default());
-        assert_eq!(calls.len(), 2, "SetTransform con position distinta debe emitirse");
+        assert_eq!(
+            calls.len(),
+            2,
+            "SetTransform con position distinta debe emitirse"
+        );
         assert_eq!(calls[1].args["properties"]["position"]["x"], 5.0);
     }
 
@@ -1225,7 +1588,11 @@ mod tests {
             steps: vec![SceneStep::SetTransform {
                 id: "s1".into(),
                 node_path: "ExistingBody".into(),
-                position: Some(Vector3 { x: 1.0, y: 2.0, z: 3.0 }),
+                position: Some(Vector3 {
+                    x: 1.0,
+                    y: 2.0,
+                    z: 3.0,
+                }),
                 rotation: None,
                 scale: None,
                 transform: None,

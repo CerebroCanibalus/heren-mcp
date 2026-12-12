@@ -30,7 +30,11 @@ fn discovery_path(project_root: &Path) -> PathBuf {
 pub fn write_discovery(project_root: &Path, port: u16) {
     let dir = heren_dir(project_root);
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        eprintln!("[heren-server] discovery: no se pudo crear {}: {}", dir.display(), e);
+        eprintln!(
+            "[heren-server] discovery: no se pudo crear {}: {}",
+            dir.display(),
+            e
+        );
         return;
     }
     let info = ServerPort {
@@ -41,7 +45,11 @@ pub fn write_discovery(project_root: &Path, port: u16) {
     match serde_json::to_string_pretty(&info) {
         Ok(json) => {
             if let Err(e) = std::fs::write(&path, json) {
-                eprintln!("[heren-server] discovery: no se pudo escribir {}: {}", path.display(), e);
+                eprintln!(
+                    "[heren-server] discovery: no se pudo escribir {}: {}",
+                    path.display(),
+                    e
+                );
             }
         }
         Err(e) => {

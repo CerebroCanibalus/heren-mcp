@@ -25,7 +25,6 @@ pub enum Workplane {
     YZ,
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[derive(Default)]
@@ -38,7 +37,6 @@ pub enum SceneMode {
     /// Modify existing scene incrementally
     Modify,
 }
-
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -182,8 +180,7 @@ pub struct SceneContext {
 // Scene Plan (written by agent via scene/plan)
 // ============================================================================
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[derive(Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
 pub struct ScenePlan {
     pub plan_id: String,
     pub scene_path: String,
@@ -198,15 +195,30 @@ pub struct ScenePlan {
     pub key_dimensions: HashMap<String, serde_json::Value>,
 }
 
-fn default_transition() -> f32 { 1.0 }
-fn default_shader_type() -> String { "canvas_item".to_string() }
-fn default_anim_player_name() -> String { "AnimationPlayer".to_string() }
-fn default_anim_length() -> f32 { 1.0 }
-fn default_anim_tree_name() -> String { "AnimationTree".to_string() }
-fn default_blend_tree_type() -> String { "AnimationNodeBlendTree".to_string() }
-fn default_skeleton_dim() -> String { "3d".to_string() }
-fn default_skeleton_name() -> String { "Skeleton3D".to_string() }
-
+fn default_transition() -> f32 {
+    1.0
+}
+fn default_shader_type() -> String {
+    "canvas_item".to_string()
+}
+fn default_anim_player_name() -> String {
+    "AnimationPlayer".to_string()
+}
+fn default_anim_length() -> f32 {
+    1.0
+}
+fn default_anim_tree_name() -> String {
+    "AnimationTree".to_string()
+}
+fn default_blend_tree_type() -> String {
+    "AnimationNodeBlendTree".to_string()
+}
+fn default_skeleton_dim() -> String {
+    "3d".to_string()
+}
+fn default_skeleton_name() -> String {
+    "Skeleton3D".to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -296,10 +308,7 @@ pub enum SceneStep {
         params: HashMap<String, serde_json::Value>,
     },
     /// Remove a node
-    RemoveNode {
-        id: String,
-        node_path: String,
-    },
+    RemoveNode { id: String, node_path: String },
     /// Duplicate a node
     DuplicateNode {
         id: String,
@@ -961,7 +970,12 @@ pub fn generate_plan_schema() -> serde_json::Value {
 
 impl SceneContext {
     /// Resolve local coordinates to global based on workplane
-    pub fn resolve_local_to_global(&self, local: &Vector3, workplane: &Workplane, offset: &Vector3) -> Vector3 {
+    pub fn resolve_local_to_global(
+        &self,
+        local: &Vector3,
+        workplane: &Workplane,
+        offset: &Vector3,
+    ) -> Vector3 {
         // Identidad + offset (2026-08-24): el agente piensa en coords de MUNDO
         // (igual que set_props position). El swap y/z del XZ antiguo era una
         // trampa silenciosa — el workplane queda como intención documental.

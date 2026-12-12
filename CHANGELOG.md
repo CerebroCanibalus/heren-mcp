@@ -752,6 +752,20 @@ Verificado: 51 tests Rust + 5 GDScript verdes, fmt/clippy limpios.
 
 # Changelog - Heren MCP
 
+## [6.0.0] - 2026-12-11 - Worker-first puro (rediseño OpenCode V2)
+
+- **Superficie de 6 tools**: `health`, `inspect`, `run_script`, `validate`, `filesystem`, `scene` (open|create|save|list). Las 12 dedicadas (node*, animation, shader, resource, project, debug, signal, visual, ui, scene_script) se eliminan: el worker GDScript transaccional las subsume.
+- **Captura anclada** `ctx.capture()`: recorte al AABB proyectado del nodo + `diff_vs_before_pct` entre llamadas + JPEG como content block real (editor y runtime).
+- **Runtime bridge**: autoload `HerenRuntime` (peer WS rol runtime); `target:"runtime"` en inspect/run_script; captura e input en el juego vivo.
+- **`validate tests`**: GUT (JUnit XML), gdUnit4 (`--ignoreHeadlessMode`) y runner script headless, con deteccion de la trampa exit-0-sin-tests.
+- **`validate export`**: build headless por preset con errores accionables (templates/presets/output).
+- **Resources/prompts MCP**: `heren://guidelines`, `heren://status`, prompts `/heren:inspect_scene` y `/heren:verify_change`.
+- **Conexión**: espera dentro de la llamada (sin reintentos del agente), discovery 1s, backoff 5s, reconexion mismo-puerto.
+- **Auto-version Godot**: el launcher elige el exe mas nuevo encontrable (override por env/arg). Annotations veraces en las 6 tools (`readOnlyHint` en lecturas puras).
+- **Distribucion**: instalador deja skill + autoload runtime + bloque .gitignore en el proyecto destino; `scripts/mcp_setup.py` registra el server en clientes MCP (Claude/Cursor/Windsurf/Codex escriben; OpenCode JSONC solo si es JSON plano).
+- Incluye lo acumulado desde 5.0 (anti-loop de relanzamiento, guard de trabajo sin guardar, schemars 1.x/rmcp 3).
+
+
 ## [Unreleased] - 2026-08-11 - Fase D: tests y calidad
 
 ### 🧪 Tests

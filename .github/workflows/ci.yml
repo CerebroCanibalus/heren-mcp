@@ -17,6 +17,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # flojo-mcp va por path relativo (../../../../ClaudeMCPs/FlojoMCP):
+      # sin este checkout el job Rust no puede resolver la dependencia.
+      # TODO: sustituir por version de crates.io cuando FlojoMCP publique.
+      - name: Checkout FlojoMCP (dep por path)
+        uses: actions/checkout@v4
+        with:
+          repository: CerebroCanibalus/FlojoMCP
+          path: ../../ClaudeMCPs/FlojoMCP
+
       - name: Cache cargo
         uses: actions/cache@v4
         with:
@@ -38,7 +47,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: cargo clippy
-        run: cargo clippy --all -- -D warnings
+        run: cargo clippy --all-targets -- -D warnings
 
       - name: cargo test
         run: cargo test --all
@@ -49,16 +58,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download Godot 4.6.1
+      - name: Download Godot 4.8
         run: |
-          wget -q https://github.com/godotengine/godot/releases/download/4.6.1-stable/Godot_v4.6.1-stable_linux.x86_64.zip
-          unzip -q Godot_v4.6.1-stable_linux.x86_64.zip
-          mv Godot_v4.6.1-stable_linux.x86_64 godot
+          wget -q https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip
+          unzip -q Godot_v4.8-stable_linux.x86_64.zip
+          mv Godot_v4.8-stable_linux.x86_64 godot
           chmod +x godot
           sudo mv godot /usr/local/bin/godot
 
-      - name: Copy plugin into fixture
-        run: cp -r addons fixtures/empty_project/
+      # Instalador oficial (sync content-aware); cp -r anidaba addons/addons.
+      - name: Sync plugin into fixture
+        run: python3 scripts/install_plugin.py --project fixtures/empty_project --force
 
       - name: Validate plugin graph headless (parse errors break it)
         run: |
@@ -71,7 +81,7 @@ jobs:
       - name: Run GDScript unit tests
         run: |
           godot --headless --path fixtures/empty_project --script res://addons/heren/tests/run_tests.gd 2>&1 | tee /tmp/godot-tests.log
-          if ! grep -q "RESULT: 10 passed, 0 failed" /tmp/godot-tests.log; then
+          if ! grep -qE "RESULT: [0-9]+ passed, 0 failed" /tmp/godot-tests.log; then
             echo "::error::GDScript unit tests failed"
             exit 1
           fi

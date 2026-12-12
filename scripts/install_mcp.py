@@ -17,8 +17,8 @@ Uso:
 
 Default:
   - workspace FlojoMCP      : (env HEREN_WS o default conocido)
-  - server                  : <workspace>\target\release\heren-server.exe
-  - config OpenCode         : %APPDATA%\opencode\opencode.jsonc  (o ~/.config/opencode)
+  - server                  : <workspace>\target\release\\heren-server.exe
+  - config OpenCode         : %APPDATA%\\opencode\\opencode.jsonc  (o ~/.config/opencode)
 """
 
 import argparse
@@ -36,7 +36,7 @@ if sys.platform == "win32":
     try:
         sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
         sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8")
-    except Exception:
+    except (AttributeError, OSError):  # consola sin buffer: nada que hacer
         pass
 
 # ---------------------------------------------------------------------------
@@ -140,10 +140,12 @@ def build_server(workspace):
     bat = os.path.join(workspace, "scripts", "heren-build.bat")
     if os.path.exists(bat) and os.name == "nt":
         print(f"  usando {bat}")
-        r = subprocess.run(["cmd", "/c", bat], cwd=workspace)
+        r = subprocess.run(["cmd", "/c", bat], cwd=workspace, check=False)
     else:
         r = subprocess.run(
-            ["cargo", "build", "--release", "-p", "heren-server"], cwd=workspace
+            ["cargo", "build", "--release", "-p", "heren-server"],
+            cwd=workspace,
+            check=False,
         )
     if r.returncode != 0:
         print("  ! fallo la compilacion")

@@ -6,8 +6,8 @@
 //! Este módulo solo contiene la pure-logic (coder, validator, schemas) que el
 //! server ejecuta al orquestrar/validar. NO mantiene estado mutable.
 
-pub mod schemas;
 pub mod coder;
+pub mod schemas;
 pub mod validator;
 
 pub use crate::scene_tool::schemas::*;

@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import json
 import sys
+
 import websockets
 
 PROJECT_PATH = None  # set from godot_ready notification
@@ -38,7 +39,6 @@ def _parse_args(arg_str: str):
 
 
 async def handle_connection(ws) -> None:
-    global PROJECT_PATH
     print("[SERVER] plugin connected", flush=True)
     try:
         while True:
@@ -58,7 +58,6 @@ async def handle_connection(ws) -> None:
 
 async def run_command(ws, command: str, repeat: int) -> None:
     """Wait for godot_ready, then send tools/call N times."""
-    global PROJECT_PATH
     tool_name, _, arg_str = command.partition(" ")
     args = _parse_args(arg_str)
     if args is None:
@@ -76,7 +75,7 @@ async def run_sequence(ws, commands: list[str]) -> None:
             if msg.get("method") == "notifications/godot_ready":
                 PROJECT_PATH = msg.get("params", {}).get("project_path")
                 print(f"[SERVER] plugin ready, project: {PROJECT_PATH}", flush=True)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         print("[ERR] timeout waiting for godot_ready", flush=True)
         sys.exit(2)
 
@@ -120,7 +119,7 @@ async def _run_tool_call(
             raw = await asyncio.wait_for(ws.recv(), timeout=15)
             msg = json.loads(raw)
             print(f"[SERVER] response {tag}: {json.dumps(msg, indent=2)}", flush=True)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             print(f"[ERR] timeout waiting for response {tag}", flush=True)
             sys.exit(3)
 
@@ -154,11 +153,12 @@ async def main() -> None:
     if args.sequence_file and not args.sequence:
         # Read lines directly (no ";" join/split — JSON args may contain ";"
         # e.g. shader code, GDScript statements).
-        args.sequence_lines = [
-            line.strip()
-            for line in open(args.sequence_file, "r", encoding="utf-8")
-            if line.strip() and not line.strip().startswith("#")
-        ]
+        with open(args.sequence_file, "r", encoding="utf-8") as fh:  # noqa: ASYNC230 - script de test sincrono por diseno
+            args.sequence_lines = [
+                line.strip()
+                for line in fh
+                if line.strip() and not line.strip().startswith("#")
+            ]
 
     print(f"[SERVER] listening on ws://127.0.0.1:{args.port}", flush=True)
 

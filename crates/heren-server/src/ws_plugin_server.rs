@@ -163,7 +163,13 @@ async fn handle_frame(
             // El registry.register toma el tx (canal de salida).
             let comp_key = format!("{key}|{role}");
             registry
-                .register_ctrl(comp_key.clone(), key.clone(), role.clone(), tx.clone(), plugin_version)
+                .register_ctrl(
+                    comp_key.clone(),
+                    key.clone(),
+                    role.clone(),
+                    tx.clone(),
+                    plugin_version,
+                )
                 .await;
             *project_path = Some(comp_key);
         }

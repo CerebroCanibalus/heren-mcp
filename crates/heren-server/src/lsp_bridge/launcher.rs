@@ -118,11 +118,9 @@ impl AutoLauncher {
 
     /// Spawn Godot headless y espera conexión al puerto LSP. Devuelve el handle
     /// del child para poder matarlo al shutdown.
-    pub async fn launch_and_wait(
-        cfg: &LaunchConfig,
-    ) -> Result<(Child, TcpStream), LauncherError> {
-        let godot = Self::resolve_godot(cfg.godot_path.as_deref())
-            .ok_or(LauncherError::GodotNotFound)?;
+    pub async fn launch_and_wait(cfg: &LaunchConfig) -> Result<(Child, TcpStream), LauncherError> {
+        let godot =
+            Self::resolve_godot(cfg.godot_path.as_deref()).ok_or(LauncherError::GodotNotFound)?;
         Self::verify_project(&cfg.project_path).await?;
 
         let child = Self::spawn_lightweight(&godot, &cfg.project_path, cfg.lsp_port)?;
@@ -175,8 +173,7 @@ async fn wait_for_lsp_port(
             });
         }
         if let Ok(Ok(stream)) =
-            tokio::time::timeout(Duration::from_millis(500), TcpStream::connect((host, port)))
-                .await
+            tokio::time::timeout(Duration::from_millis(500), TcpStream::connect((host, port))).await
         {
             return Ok(stream);
         }
@@ -275,8 +272,7 @@ fn find_godot_under(dir: &Path, max_depth: u32) -> Option<PathBuf> {
                 None => continue,
             };
             if path.is_file()
-                && (name.to_ascii_lowercase().starts_with("godot")
-                    || name.contains("Godot_v"))
+                && (name.to_ascii_lowercase().starts_with("godot") || name.contains("Godot_v"))
                 && name.to_ascii_lowercase().ends_with(".exe")
             {
                 return Some(path);

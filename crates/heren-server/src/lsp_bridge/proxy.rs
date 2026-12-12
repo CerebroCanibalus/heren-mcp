@@ -27,7 +27,7 @@ use tokio::net::TcpStream;
 use tokio::signal;
 use tokio::time::sleep;
 
-use super::frame::{encode, FrameParser};
+use super::frame::{FrameParser, encode};
 
 #[derive(Debug, Error)]
 pub enum ProxyError {
@@ -247,9 +247,11 @@ async fn reconnect_loop(
                 timeout_ms: reconnect_max_ms,
             });
         }
-        if let Ok(Ok(stream)) =
-            tokio::time::timeout(Duration::from_millis(1000), TcpStream::connect((host, port)))
-                .await
+        if let Ok(Ok(stream)) = tokio::time::timeout(
+            Duration::from_millis(1000),
+            TcpStream::connect((host, port)),
+        )
+        .await
         {
             if verbose {
                 eprintln!("[heren-lsp] reconnected after {attempt} attempt(s)");

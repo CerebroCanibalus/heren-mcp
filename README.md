@@ -2,377 +2,275 @@
 
 ![Heren Godot MCP Banner](assets/HerenGodotBanner.png)
 
+# 🐉 Heren MCP
+
+**Plus Ultra: the agent stops asking which tool to call and writes the code.**
+
+Worker-first MCP server for Godot 4. Six tools. Transactional GDScript workers, anchored captures with diff, a live runtime peer, headless tests and export.
+
 <p>
-  <a href="README.md">🇪🇸 Español</a> •
-  <a href="README.en.md">🇬🇧 English</a>
+  <a href="https://github.com/CerebroCanibalus/heren-mcp/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/CerebroCanibalus/heren-mcp/ci.yml?branch=main&label=CI" alt="CI"></a>
+  <img src="https://img.shields.io/badge/version-6.0.0-informational" alt="Version 6.0.0">
+  <img src="https://img.shields.io/badge/license-MIT-blue" alt="License MIT">
+  <img src="https://img.shields.io/badge/Godot-4.5%2B-orange" alt="Godot 4.5 or newer">
+</p>
+
+<p>
+  <a href="docs/API.md">API reference</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="https://github.com/CerebroCanibalus/heren-mcp/issues">Issues</a> ·
+  <a href="README.es.md">Versión en español</a> ·
+  <a href="https://ko-fi.com/general_beria">Ko-fi</a>
 </p>
 
 </div>
 
----
+Heren connects a coding agent to a live Godot editor over MCP, plus an optional runtime peer inside the running game. The agent inspects the scene it is about to touch, writes a short GDScript worker against the real Godot API, and runs it inside the editor with a transactional safety net (parse check first, snapshot before saving, restore on failure). Every mutation returns a receipt with tiered coordinates, aggregates and, when requested, an anchored capture with a diff percentage. The same worker pattern runs inside the game through `target: "runtime"`, and two headless quality gates close the loop: the project test suite and the export build.
 
-> *"La técnica es una actividad compositora o destructora, violenta, y esto es lo que Aristóteles llamaba la poiesis, la poesía, precisamente."* — **Gustavo Bueno**
+## Demo
 
----
+<picture>
+  <img src="assets/demo-capture.jpg" alt="Anchored capture of a CharacterBody3D in the Godot editor viewport, cropped to its projected bounds" width="300">
+</picture>
 
-<div align="center">
+This crop comes from a real run. A worker moved the body node, then `ctx.capture({"node": "./E2EComplex/Body"})` returned the editor viewport trimmed to the projected bounds of that node, together with its `screen_rect`. The same capture a step earlier produced a baseline, and the diff between both frames measured 93.2 percent. Coordinates alone would have told the agent the node moved. The anchored capture proves what the move looks like.
 
-# ⚡ Heren Godot MCP v5.0
+## How it compares
 
-**Plus Ultra: el agente ya no pregunta QUÉ herramienta llamar — escribe el código.**
+Figures come from each repository (December 2026). Check the source row before quoting a number.
 
-Servidor MCP de alto rendimiento para Godot Engine 4.x, escrito en Rust.
-Conecta un agente de IA al editor vivo — no a archivos, no a CLI efímeras —
-para que cree escenas, muta nodos, anime esqueletos, escriba UI, valide y deshaga
-con un `Ctrl+Z` cualquier cosa que se haya inventado.
-
-<p>
-  <a href="https://github.com/CerebroCanibalus/heren-mcp"><b>★ Star</b></a> ·
-  <a href="https://github.com/CerebroCanibalus/heren-mcp/issues">🐛 Issues</a> ·
-  <a href="CHANGELOG.md">📋 CHANGELOG</a> ·
-  <a href="AGENTS.md">📖 AGENTS.md</a>
-</p>
-
-</div>
-
----
-
-## 🐉 Por qué v5.0 cambia las reglas
-
-Antes, el dilema del agente ante una mutación compleja era un laberinto: elegir
-entre 30+ tools tipadas, adivinar args por action, rezar para que el schema
-aceptara la estructura. El traductor coder→handler se comía la mitad del fix-loop.
-
-**v5.0 introduce Worker-First (W4)** — el corazón del cambio desde v4.9: el agente
-escribe un worker GDScript corto contra la API real de Godot, y nosotros lo
-ejecutamos con red transaccional.
-
-```
-parse-check previo
-   ↓
-snapshot del .tscn → .heren/backup/
-   ↓
-worker.run(ctx)         ← ctx.own · ctx.instance_scene · ctx.template · ctx.coords
-   ↓
-¿ctx.mark_modified()?   ← si NO, no se guarda NADA (escena original intacta)
-   ↓
-post-validación
-   ↓
-si falla → restaurar snapshot → receipt con diagnóstico
-```
-
-Una llamada mal escrita no rompe tu escena. Y `scene_script/inspect` (W4b) le da
-al agente el árbol + huesos + animaciones + materiales **antes** de escribir el
-worker. Cero round-trips ciegos.
-
-> *"Si `run_scene_edit_script` nos ahorra CASI TODAS las tools, que así sea."* — Filosofía adoptada v5.0.
-
----
-
-## 🎯 Qué hace distinto a Heren
-
-| Capacidad | Cómo lo resuelve |
-|---|---|
-| **Editor vivo, no headless** | `EditorPlugin` real dentro de Godot. Viewports 2D/3D reales, Undo/Redo real, EditorFileSystem real. |
-| **Worker GDScript transaccional** | El agente escribe código contra la API de Godot — sin traductor. Falla ⇒ escena intacta. |
-| **Proactividad en cada respuesta** | Toda mutación devuelve coords en su tier correcto y errores con `parent_children[]`. |
-| **Visión en 3 niveles** | Coords textuales (~20-100 tok) → ASCII → viewports reales. Imagen solo si el texto no basta. |
-| **Schema sin trampas** | Solo `action` es required. Cero `-32602` por parámetros que no aplican. |
-| **Rust sobre FlojoMCP** | ~11 MB release, arranque instantáneo, schemas compile-time. |
-| **Cero telemetría** | Por defecto y para siempre. |
-| **LSP bridge incluido** | `heren-server lsp-bridge` para OpenCode — diagnósticos con backoff y reconexión. |
-
----
-
-## 🆚 Frente a otros MCPs (julio 2026)
-
-Datos verificados de cada repositorio (`.competitors/` + `godot-mcp-runtime/comparison.md`).
-Una ❌ significa **el repo del competidor no expone esa capacidad** — no "es peor",
-sino "lo cubre otro MCP".
-
-| Capacidad | Coding-Solo<br>4.5k★ MIT | Hi-godot<br>868★ MIT | GoPeak<br>227★ MIT | Fennara<br>191★ MIT | Godot MCP Pro<br>473★ $15 | **Heren v5.0**<br>Rust 11MB |
+| Capability | Coding-Solo<br>4.5k⭐ MIT | Hi-godot<br>868⭐ MIT | GoPeak<br>227⭐ MIT | Fennara<br>191⭐ MIT | Godot MCP Pro<br>473⭐ $15 | **Heren 6.0**<br>Rust ~10 MB MIT |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|
-| Modo de operación | CLI headless | Editor WS | `npx` + addon | Addon + daemon | Editor (pago) | **EditorPlugin vivo vía WS** |
-| **Undo/Redo real** | ❌ | ✅ | ❌ | ✅ transaccional | ✅ | **✅ `EditorUndoRedoManager`** |
-| **Señales connect/list** | ❌ | ✅ | ❌ | ✅ | ✅ | **✅ `signal`** |
-| **AnimationPlayer/Tree** | ❌ | parcial | ❌ | parcial | ✅ 6 tools | **✅ 25+ actions** |
-| **Esqueletos 2D/3D + IK** | ❌ | parcial | ❌ | ❌ | parcial | **✅ pose, rest, skin, FABRIK, IK 3D** |
-| **Shaders .gdshader** | ❌ | ✅ | parcial | ✅ | ✅ | **✅ + material/uniform/apply** |
-| **Tilemap** | ❌ | ✅ | ❌ | parcial | ✅ | **✅ set_cell/terrain/pattern** |
-| **UI 2D + Themes** | ❌ | parcial | ❌ | parcial | ✅ | **✅ `ui` + 6 templates + theme** |
-| **Visión de la escena** | ❌ | screenshots | runtime | ❌ | screenshots | **✅ jerarquía: coords → ASCII → reales** |
-| **LSP diagnostics** | ❌ | ❌ | ✅ propio | ❌ | ❌ | **✅ `lsp-bridge` para OpenCode** |
-| **Batch / orquestación** | ❌ | ❌ | ❌ | ✅ loop | ✅ | **✅ `orchestrate` + `scene_script`** |
-| **Agent GDScript worker** | ❌ | ❌ | ❌ | ✅ patch-rerun | ❌ | **✅ `scene_script/run` con snapshot** |
-| **Vista READ-ONLY sin worker** | ❌ | ❌ | ❌ | ❌ | ❌ | **✅ `scene_script/inspect` (W4b)** |
-| **Receipt proactivo** | ❌ | ❌ | ❌ | ❌ | ❌ | **✅ `aggregates` + tier dinámico** |
-| **Runtime externo** | Node.js | Python | Node.js | Python | Node.js | **Rust nativo** |
-| **Telemetría** | opt-in | opt-out ⚠️ | ninguna | ninguna | sí | **ninguna, para siempre** |
-| **License** | MIT | MIT | MIT | MIT | Propietario | **MIT** |
+| Operation mode | Headless CLI | Editor WS | `npx` + addon | Addon + daemon | Editor (paid) | **Live EditorPlugin + runtime peer** |
+| Transactional code worker | ❌ | ❌ | ❌ (single tools) | ✅ patch-rerun | ✅ | **✅ snapshot + restore + receipt** |
+| Live runtime (inspect, eval, input) | ❌ | ❌ (authoring only) | ✅ runtime addon | ❌ | ✅ record-replay | **✅ in-game autoload, same worker** |
+| Anchored capture with diff | ❌ | screenshots | screenshots | screenshots | screenshots | **✅ cropped to projected AABB, diff %** |
+| Headless tests | ❌ | ✅ write/run tests | ❌ | ❌ | ❌ | **✅ counts from the JUnit report** |
+| Headless export | ❌ | ❌ | export checks | ❌ | ❌ | **✅ per preset, actionable errors** |
+| Real undo/redo | ❌ | ❌ | ❌ | transactional | ❌ | **✅ EditorUndoRedoManager** |
+| Proactive tiered coordinates | ❌ | ❌ | ❌ | ❌ | ❌ | **✅ tiers 0 to 4 on every receipt** |
+| Token cost of steering | — | — | grouped tools (95+) | — | 175 tools declared | **✅ 35 tok/step + 60 tok/session** |
+| Telemetry | opt-in | opt-out ⚠️ | none | none | yes | **none, always** |
 
-**Lectura honesta**
+Honest readings, in one line each:
 
-- **Coding-Solo** (4.5k★, limpio, MIT) es la referencia file-level. Si solo quieres leer `.gd`/`.tscn` sin tocar editor, vale.
-- **GoPeak** brilla donde nosotros no: trae LSP + DAP out-of-the-box. Sólido para depuración exclusiva de runtime.
-- **Fennara** fue nuestra inspiración filosófica. Su worker GDScript convenció al General de que el paradigma importa más que el conteo de tools. Lo citamos en §0.12 de AGENTS.md.
-- **Hi-godot/godot-ai** (868★) es el más popular con editor-live. Su telemetría opt-out y Python lo alejan del ethos.
-- **Godot MCP Pro** ($15, 175 tools declaradas, no auditadas) es la opción comercial. Cerrado.
-- **Heren** gana donde el agente **escribe código contra Godot**, no invoca tools individuales. Una llamada reemplaza cinco.
+- **Coding-Solo** remains the clean file-level reference when the editor stays closed.
+- **GoPeak** covers runtime, LSP and DAP in one package. Its grouped catalog (95+ tools, 33 exposed by default) trades tokens for breadth.
+- **Fennara** inspired the worker pattern here. Its in-editor chat dock and one-click client setup set the distribution bar.
+- **Hi-godot/godot-ai** is the most starred editor-live server. Its opt-out telemetry sits poorly with a local-first tool.
+- **Fulviuus/godot-mcp** works without the editor open and ships headless exports. Its 180+ tools cut against the token budget.
+- **Heren** concentrates on the authoring loop: inspect, write a worker, verify with coordinates, capture and tests, then export. Breadth lives in GDScript, where the agent already writes fluently.
 
----
+## Installation
 
-## ⚡ Quickstart
+You need Rust (to build the server) and Godot 4.5 or newer.
 
-```bash
-git clone https://github.com/CerebroCanibalus/heren-mcp.git
-cd heren-mcp
+1. Clone and build.
 
-# Opción A: instalador automático (compila + registra MCP + verifica)
-python scripts/install_mcp.py
+   ```bash
+   git clone https://github.com/CerebroCanibalus/heren-mcp.git
+   cd heren-mcp
+   cargo build --release
+   ```
 
-# Opción B: manual
-cargo build --release
-# → target/release/heren-server.exe (~11 MB)
-```
+   The result is a single `target/release/heren-server.exe` (about 10 MB, no runtime dependencies).
 
-### Configuración MCP
+2. Install the plugin into your Godot project.
+
+   ```bash
+   python scripts/install_plugin.py --project /path/to/your/game --force
+   ```
+
+   This copies `addons/heren/`, enables the plugin in `project.godot`, leaves the agent skill in `.opencode/skills/heren-godot/`, registers the runtime autoload, and appends three lines to your `.gitignore` (`addons/heren/`, `.heren/`, `.opencode/skills/heren-godot/`). The plugin is a local artifact of your machine, so shared repositories stay clean.
+
+3. Register the server in your MCP client.
+
+   ```bash
+   python scripts/mcp_setup.py --client all
+   ```
+
+   Claude, Cursor, Windsurf and Codex configs get written directly (with a `.bak-heren` backup). OpenCode configs with comments are left untouched and the script prints the block to paste. VS Code, Zed and Cline receive a ready snippet.
+
+Manual OpenCode configuration follows the same shape:
 
 ```jsonc
 {
-  "mcpServers": {
-    "heren": {
-      "command": "path/to/heren-server.exe",
-      "environment": {
-        "GODOT_EXE": "D:/Godot/Godot_v4.6.1-stable_win64.exe"
+  "mcp": {
+    "servers": {
+      "heren": {
+        "type": "local",
+        "command": ["D:/path/to/heren-server.exe"],
+        "codemode": true,
+        "protocol": "legacy"
       }
     }
   }
 }
 ```
 
-> El server habla **NDJSON por stdio** (framing MCP estándar). El primer tool call
-> con `project_path` auto-lanza Godot y carga el plugin — sin tool de sesión previa.
-> `HEREN_AUTO_LAUNCH=0` para abrir Godot manualmente.
+Godot discovery is automatic. With no `GODOT_EXE` set, the launcher scans the usual install directories and picks the newest version it finds. `GODOT_EXE`, `GODOT_PATH`, a per-call `godot_path` argument and `HEREN_GODOT_SEARCH_DIRS` override that choice when a project needs a specific build.
 
-### Variables de entorno
+## FAQ
 
-| Variable | Default | Uso |
-|----------|---------|-----|
-| `GODOT_EXE` | — | Ruta a Godot (obligatoria) |
-| `HEREN_AUTO_LAUNCH` | `1` | `0` deshabilita auto-launch |
-| `HEREN_DEFAULT_PROJECT` | — | Proyecto por defecto (si no, `last_project`) |
-| `HEREN_PLUGIN_SOURCE` | `addons/heren/` | Ruta al plugin fuente |
-| `HEREN_LOG_FILE` | — | Log opcional (jamás inunda stderr) |
+**Does it work without the editor open?**
+The first call with `project_path` launches the editor and waits inside the call until the plugin connects. Set `HEREN_AUTO_LAUNCH=0` to open Godot yourself first. Headless launches use `HEREN_HEADLESS=1`.
+
+**What happens when a worker fails halfway?**
+The scene on disk stays untouched. Workers run against a snapshot, saving only happens after `ctx.mark_modified()`, and a post-save validation restores the snapshot if the result is invalid. The receipt carries `ran: false`, the error and the worker path, so the next call patches the same file.
+
+**What does it cost in context?**
+The catalog is six tools. The companion skill advertises a 35-token description on every step, loads a 360-token body on invocation, and keeps the full worker reference in a file read only on demand. Server instructions add about 60 tokens per session.
+
+**Which Godot versions are supported?**
+Godot 4.5 and newer. The test suite and plugin graph are validated on 4.8, and the launcher auto-selects the newest executable it can find.
+
+**Can agents from several clients share one server?**
+Each client session spawns its own server process over stdio (the standard local setup). Editors and games register per project inside each server, so several projects can be open at once.
+
+**Does it phone home?**
+No. There is no telemetry, no account and no network access beyond localhost (the editor bridge) and whatever you run yourself.
+
+## Configuration and troubleshooting
+
+| Variable | Default | Effect |
+|---|---|---|
+| `GODOT_EXE` / `GODOT_PATH` | *(auto-detect)* | Forces a specific Godot executable |
+| `HEREN_GODOT_SEARCH_DIRS` | — | Extra directories scanned for the newest Godot |
+| `HEREN_HEADLESS` | `0` | `1` launches the editor with `--headless` |
+| `HEREN_AUTO_LAUNCH` | `1` | `0` disables editor auto-launch |
+| `HEREN_DEFAULT_PROJECT` | — | Fallback project when a call omits `project_path` |
+| `HEREN_PLUGIN_SOURCE` | `addons/heren/` | Source of the plugin the server syncs into projects |
+
+- The agent ignores the tools. In Code Mode the catalog hides behind `search({namespace: "heren"})`. The installed skill and the server instructions exist for exactly this; a fresh session is required after rebuilding the server, since the toolset loads at session start.
+- protocol stays `legacy` on purpose. The stack answers `server/discover` (2026-07-28), and `legacy` keeps one server process per project directory, which matches the per-project editor isolation Heren maintains.
+- Captures come back empty in headless runs. The texture of a headless viewport has no rendered frame, so `ctx.capture` reports an actionable error. Coordinates still work headless.
+- The runtime peer stays silent. The game needs the `HerenRuntime` autoload (the installer registers it) and a reachable discovery file, or `heren/ws_port` set in ProjectSettings for exported builds. `health` reports `runtime_connected`.
+- Unsaved work is never destroyed. If dirty scenes exist, relaunch paths refuse and explain. `HEREN_FORCE_RELAUNCH=1` overrides at your own risk.
+
+## Architecture
+
+```
++--------------------------------------------------------------+
+| OpenCode / Claude / Cursor / Codex (MCP client)              |
++------------------------------+-------------------------------+
+                               | stdio, NDJSON
++------------------------------v------------------------------+
+| heren-server.exe (Rust on FlojoMCP, ~10 MB, no runtime)     |
+| 6 tools, 2 resources, 2 prompts, truthful annotations     |
+| WS server 127.0.0.1:9099+N, discovery .heren/server_port.json|
++-----------+-------------------------------+------------------+
+            | WebSocket                     | WebSocket
++-----------v------------------+  +---------v------------------+
+| EditorPlugin (Godot editor)  |  | HerenRuntime (in-game      |
+| ws_client -> dispatcher ->   |  | autoload, opt-in peer)     |
+| handlers (coords, validate,  |  | live inspect, ephemeral    |
+| scene_script + capture, fs)  |  | workers, input, capture)   |
++------------------------------+  +----------------------------+
+```
+
+Call flow, step by step:
+
+1. The client sends `tools/call` over stdio. The server resolves the project, finds the editor peer or launches it, and waits inside the call for the plugin to connect through the discovery file (polled every second by the plugin).
+2. The call forwards over WebSocket to the right peer (editor by default, runtime with `target: "runtime"`).
+3. The handler works against the live process. Scene edits go through the real undo system, file scans through the real EditorFileSystem, captures through the real viewport.
+4. The receipt returns what changed (coords, aggregates, capture diff), so the agent verifies in that same call and skips the extra inspection round-trip.
+
+There is no session tool. The connected editor is the session, the first call pays the launch cost, and later calls answer in milliseconds. Two peers can coexist per project (editor plus runtime), keyed by role in the registry.
+
+An extra binary mode ships in the same executable: `heren-server.exe lsp-bridge` bridges stdio to the GDScript language server (port 6005) for OpenCode, with headless auto-launch and reconnection. See [docs/lsp-setup.md](docs/lsp-setup.md).
+
+### The six tools
+
+| # | Tool | Role |
+|---|------|------|
+| 1 | `health` | Server and editor status, dirty scenes, runtime peer, plugin diagnosis |
+| 2 | `inspect` | Read-only tiered tree plus aggregates, editor or live runtime |
+| 3 | `run_script` | Transactional GDScript worker with anchored capture feedback |
+| 4 | `validate` | Scene/script/node/resource checks, headless test suite, headless export |
+| 5 | `filesystem` | EditorFileSystem scan, import status and errors |
+| 6 | `scene` | Open, create, save and list scenes |
+
+Resources (`heren://guidelines`, `heren://status`) and prompts (`inspect_scene`, `verify_change`) round out the surface. Full contracts live in [docs/API.md](docs/API.md).
 
 ---
 
-## 🚀 Flujo real de uso
+*"La técnica es una actividad compositora o destructora, violenta, y esto es lo que Aristóteles llamaba la poiesis, la poesía, precisamente."*
 
-### 1. Worker GDScript (recomendado para todo)
-
-```gdscript
-# res://.heren/tmp/workers/character.gd  (lo escribe el agente)
-@tool
-extends RefCounted
-func run(ctx) -> void:
-    var root := ctx.get_scene_root()
-    var rig := Node3D.new()
-    rig.name = "Rig"
-    ctx.own(root.add_child(rig))            # transaccional
-    var skel := Skeleton3D.new()
-    skel.name = "Skel"
-    ctx.own(rig.add_child(skel))
-    for bone_name in ["Hip", "Spine", "Head", "L_Arm", "R_Arm"]:
-        skel.add_bone(NamedBone(bone_name))
-    ctx.mark_modified()                     # requerido para guardar
-    ctx.snapshot_subtree("./Rig", 2)       # adjuntar al receipt
-```
-
-```python
-# Desde el agente
-godot_scene_script(action="run", code=<code>, save=True, tier=2)
-# → {
-#     "ok": true, "ran": true, "scene_saved": true,
-#     "coords": {
-#       "root": {<coord tier 2>},
-#       "touched": ["./Rig", "./Rig/Skel"],
-#       "aggregates": {
-#         "skeletons_3d": [{"path": "./Rig/Skel", "bone_count": 5,
-#                           "bones": ["Hip","Spine","Head","L_Arm","R_Arm"]}],
-#         "subtrees": [{"path": "./Rig", "tier": 2, "tree": {...}}]
-#       }
-#     }
-#   }
-```
-
-El agente **no re-inspecciona**. El receipt ya trae huesos, materiales, animaciones.
-Y si tocó un `Skeleton3D`, el tier efectivo sube automático a 3.
-
-### 2. Inspect READ-ONLY antes de escribir
-
-```python
-godot_scene_script(action="inspect", scene_path="res://levels/forest.tscn", tier=1)
-# → { "opaque_packed_scenes": [],
-#     "aggregates": { "skeletons_3d": [...], "animations": [...], ... },
-#     "scene_node_count": 87 }
-```
-
-### 3. UI 2D con templates (1 llamada)
-
-```python
-godot_ui(action="create", template="health_bar", parent_path="CanvasLayer",
-         layout="bottom_center",
-         properties={"color": {"r": 0.9, "g": 0.2, "b": 0.2, "a": 1.0},
-                     "label": "HP 100/100"})
-
-# 6 templates listos: health_bar · crosshair · dialogue_box ·
-#                     score_label · boss_bar · inventory_slot
-```
-
-### 4. Debug con errores reales
-
-```python
-godot_debug(action="run_scene")              # play
-godot_debug(action="output", filter="error") # errores del juego + del editor
-# → "E 0:00:06:695 global.gd:7 @ get_playstate(): Node not found..."
-```
-
----
-
-## 🛠️ Las 15 tools (90+ acciones)
-
-> v5.0: las tools que el agente rara vez invocaba (`animation/tree_*`, `skeleton/*`,
-> `tilemap/*`, `shader/material`, `node/move`...) se **archivaron**. El worker
-> las cubre con ~10 líneas de GDScript en vez de un handler + schema + dispatcher.
-> De ahí: 19 → 15.
-
-| # | Tool | Acciones clave |
-|---|------|----------------|
-| 1 | `scene` | open, save, create, plan, orchestrate, validate, status, list |
-| 2 | `node` | add, instantiate, remove, duplicate, rename |
-| 2b | `node_query` | get_prop, get_info, get_children, find, **class_info**, **props_diff** |
-| 2c | `node_props` | set_prop, set_props, array_append, array_remove |
-| 3 | `resource` | create, read, update, delete, create_script, read_script, edit_script |
-| 4 | `project` | create, setup_plugin, setting, autoload, input_map, shader_global |
-| 5 | `shader` | create, edit, get, inspect, validate |
-| 6 | `animation` | create_player, add_track, state_machine, one_shot, tween, record, … |
-| 7 | `debug` | run_scene, stop_scene, output, breakpoint, vars, stack, profiler |
-| 8 | `validate` | scene, script (con `parse_hints`), node, resource |
-| 9 | `signal` | connect, disconnect, list |
-| 10 | `visual` | coords, summary, ascii, spatial |
-| 11 | `ui` | create, layout, canvas_layer, templates, get_info, theme |
-| 12 | `filesystem` | scan, status, import_errors, exists, import |
-| 13 | `health` | server + editor (+ `diagnose=true`) |
-| 14 | `scene_script` | **run, list, inspect** — W4 + W4b inspect proactivo |
-
-📖 Tabla completa con todas las acciones: [AGENTS.md §6](AGENTS.md).
-
-> **Patrón de tool**: 1 tool = N acciones vía `action`. Solo `action` es required. Fin del laberinto de schemas.
-
----
-
-## 🧠 Arquitectura
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│  OpenCode · Claude · Cursor · Codex  (cliente MCP)                  │
-└──────────────────────────────┬──────────────────────────────────────┘
-                               │  stdio · NDJSON
-                               ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│  heren-server.exe  ·  Rust · FlojoMCP  ·  ~11 MB                    │
-│  schemas compile-time · 0 deps runtime                              │
-│  ┌──────────────────┐  ┌──────────────────┐  ┌─────────────────┐   │
-│  │  LSP bridge      │  │  .heren/server_  │  │  WS server      │   │
-│  │  stdio↔TCP :6005 │  │  port.json       │  │  127.0.0.1:9099 │   │
-│  └──────────────────┘  └──────────────────┘  └────────┬────────┘   │
-└─────────────────────────────────────────────────────────┼───────────┘
-                                                          │  WebSocket
-                                                          ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│  HerenEditorPlugin  ·  extends Godot EditorPlugin                   │
-│  ws_client · dispatcher · handlers/ (scene · node · resource ·     │
-│          project · animation · shader · signal · … · scene_script)  │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-**Ciclo de vida**
-
-1. Cliente envía `tools/call` con `action=...` por NDJSON.
-2. Server valida el schema (compile-time), resuelve `project_path`, encuentra editor o lo auto-lanza.
-3. Forward al plugin por WebSocket. `dispatcher.gd` enruta `(tool_prefix, action) → handler_method` — **sin fallbacks mágicos**.
-4. El handler opera contra el editor real con `EditorUndoRedoManager`. `Ctrl+Z` deshace cualquier cosa.
-5. El receipt incluye **coords** (sistema §7). El agente sabe qué pasó sin re-inspeccionar.
-
-**Sin tool `session`** desde v5.0. El editor conectado **es** la sesión. El primer tool call
-paga el auto-launch; los siguientes son ~20ms. El server nunca mata al editor.
-
-📖 Detalles: [AGENTS.md §2](AGENTS.md) · [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-
----
-
-## 🧪 Tests
-
-77 GDScript + 100+ Rust, todo verde:
-
-```bash
-scripts/validate_plugin.bat    # Windows 1-click
-
-# Equivalente manual (4 pasos):
-python scripts/install_plugin.py --project fixtures/empty_project --force
-godot --headless --editor --path fixtures/empty_project --quit-after 5
-godot --headless --path fixtures/empty_project --script res://addons/heren/tests/run_tests.gd
-cargo test -p heren-server
-```
-
-Resultados: `RESULT: 77 passed, 0 failed` · `cargo test: 85 passed, 0 failed`.
-
----
-
-## 🔬 Hecho con FlojoMCP
-
-Heren se construye sobre [FlojoMCP](https://github.com/CerebroCanibalus/flojomcp),
-framework MCP en Rust que genera schemas en compile-time, expone un WS local
-para plugins externos y envía imágenes como `image_content` MCP estándar.
-Sin runtime, sin Node, sin Python.
-
----
-
-## 📚 Documentación
-
-- 📖 [AGENTS.md](AGENTS.md) — Biblia del agente: bugs abiertos, decisiones, lecciones, gotchas.
-- 📋 [CHANGELOG.md](CHANGELOG.md) — Historial de iteraciones.
-- 📦 [docs/INSTALL.md](docs/INSTALL.md) — Instalación detallada.
-- 🔌 [opencode.lsp.example.jsonc](opencode.lsp.example.jsonc) — LSP bridge para OpenCode.
-- 🏗️ [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Arquitectura técnica.
-- 🤝 [CONTRIBUTING.md](CONTRIBUTING.md) — Cómo contribuir.
-
----
-
-## 📄 Licencia · 🤝 Contribuir
-
-[MIT](LICENSE) © 2026 Heren MCP Contributors. Lee [CONTRIBUTING.md](CONTRIBUTING.md):
-todo cambio en `.gd` pasa por `scripts/validate_plugin.bat` antes de commitear.
+                                                  █   █                                             
+                                                       █                                            
+                                                              █           █                         
+                                                          █  █  █  █                                
+                                                ████████████    ███  ██                             
+                                                █ █████████████████   █     █                       
+                                        █   █████████████████████████████                           
+                                         ███ ███████████████████████        █                       
+                                            █████ ███████████████████ █ █    ██   █                 
+                                           ███████████████████████████ █       █                    
+                                          ██████████████████████████████     █ █                    
+                                         ██████████ ██████████████████         █                    
+                                       ██████████ ████████████████████                              
+                                       ████████████████████████████████   █    █ █                  
+                                         ███████████████████████████████                            
+                                     ████    ███ ████  █          ██████   █  █  █                  
+                            █               █ ██    █   ██████  █████████     █                     
+                          █      ██████████  ███████   █      ████   ███     █                      
+                         █     █             █                        ██ █       ██████             
+                                                ██   █    █ ██████   █ ██  █ █  █ █    █            
+                                               ███          █  ███████     ███████ █   █            
+                              █       ███     █████  █    █ ██ ████████ ████  █ █████  █            
+                          █      ████ ███    ███████ █████   ██ ████████  █████  ████ █             
+                           █     ██ ████     ███████  █ ████████████████████ ██ █ ██ █              
+                             █████     █     █████████████████████████████ █ █    █ █               
+                           ██               █████████  ██████████████████    █████ █                
+                        ██        ██████   ████████████ ███████████████████ █████ █                 
+                   █  █████       █████ ████████████████████████████████    ██████                  
+                  █ ██████          ██      ██████   ███ ███████████████  ██ ████                   
+                 █ ██████      █████          █ ████████████████████████  █                         
+                  ██████ ██████████████      ████████████████████████  █                          
+              █   ██████  ███████         ███████████████████████  █                          
+                   ███     ██████                         ████████████ █ █                          
+                    ██  █   █████            █████████████ ██████████ █ ██                          
+                     ██     ███████         ███████████████████████   ██                           
+                             █████████         ███████████████████████   ██                           
+                           ██████████████         ███████████████████ ██                            
+                              ██████████████████████████████████  ██ ███                            
+                                █  ███████████ █████████████    █ █ ███                             
+                                    ████████████ █████████    ███  ████                             
+                                 █   ████████████ █████████ ███   ████                              
+                                  █   ████████████   ██ █   █   █████                               
+                                      ██████████████      █   ███████                               
+                                       ██████████████ ██    ████████                                
+                                    █  ██████████████   ████████████                                
+                                         ████████████████     ██████                                
+                                         ████████████████        ███                                
+                                          █████████████████      ██                                 
+                                           ████████████████ █  ████                                 
+                                              █████████████  ████                                 
+                                                  █████████████  █                                  
+                                                       ████████                                     
+                                                       ████████                                     
+                                                      █████████                                     
+                                                     █████████                                      
+                                                     ████████                                       
+                                                    ███████                                         
+                                                    ██████                                          
+                                                    ████    —Gustavo Buenoφ                                     
+                                                   ██ █                                             
+                                                    █                                               
 
 ---
 
 <div align="center">
+☭ Por los obreros iberófonos del mundo ☭
 
-**Por los trabajadores y los iberófonos del mundo** 🌍
-
-🇪🇸 🇲🇽 🇦🇷 🇨🇴 🇨🇱 🇵🇪 🇻🇪 🇪🇨 🇬🇹 🇨🇺 🇧🇴 🇩🇴 🇭🇳 🇵🇾 🇸🇻 🇳🇮 🇨🇷 🇵🇦 🇺🇾 🇪🇶 🇵🇷 🇬🇶 🇵🇹 🇧🇷 🇲🇿 🇦🇴 🇨🇻 🇲🇴 🇬🇼 🇸🇹 🇹🇱
-
-*Porque la creación no debería estar limitada al inglés.*
-
-⚡ **Plus Ultra: ir más allá.** 🌍
+† 🇪🇸 🇲🇽 🇦🇷 🇨🇴 🇨🇱 🇵🇪 🇻🇪 🇪🇨 🇬🇹 🇨🇺 🇧🇴 🇩🇴 🇭🇳 🇵🇾 🇸🇻 🇳🇮 🇨🇷 🇵🇦 🇺🇾 🇪🇶 🇵🇷 🇬🇶 🇵🇹 🇧🇷 🇲🇿 🇦🇴 🇨🇻 🇲🇴 🇬🇼 🇸🇹 🇹🇱 †
 
 </div>
 
----
+## Contributing · Security · License
 
-```
-多謝垂注
-⠀⣏⡱ ⣏⡉ ⣏⡱ ⡇ ⣎⣱   ⡷⢾ ⢇⡸
-⠀⠧⠜ ⠧⠤ ⠇⠱ ⠇ ⠇⠸   ⠇⠸ ⠇⠸
-https://ko-fi.com/general_beria
-```
+Contributions follow the repo rules in [CONTRIBUTING.md](CONTRIBUTING.md). Every `.gd` change passes `scripts/validate_plugin.bat` (full graph compile plus the GDScript suite) before committing.
+
+Security reports go through GitHub private vulnerability reporting on the repository (see [SECURITY.md](SECURITY.md)). The bridge listens on localhost only, and the server collects no telemetry.
+
+MIT. See [LICENSE](LICENSE). Heren is an independent project, built with [FlojoMCP](https://github.com/CerebroCanibalus/flojomcp) on the official Rust MCP SDK (`rmcp`). Godot is a trademark of the Godot Foundation; this project is not affiliated with it.

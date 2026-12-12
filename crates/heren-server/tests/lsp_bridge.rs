@@ -14,9 +14,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{Mutex, mpsc};
 
-use heren_server::lsp_bridge::frame::{encode, FrameParser};
+use heren_server::lsp_bridge::frame::{FrameParser, encode};
 use heren_server::lsp_bridge::proxy::run_proxy;
 
 /// Helper: fake LSP server que acepta conexiones, lee frames, y reenvía cada
@@ -74,7 +74,9 @@ async fn fake_lsp_server(
 }
 
 async fn spawn_fake_server() -> (u16, mpsc::Receiver<Vec<u8>>, Arc<Mutex<bool>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind fake server");
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake server");
     let port = listener.local_addr().expect("local_addr").port();
     let (tx, rx) = mpsc::channel(64);
     let kill = Arc::new(Mutex::new(false));
@@ -134,7 +136,10 @@ async fn proxy_forwards_frame_from_stdin_to_socket_and_back() {
     let frames = parser.feed(&out_buf[..n]);
     assert!(!frames.is_empty(), "no se pudo parsear stdout");
     let echo = &frames[0];
-    assert!(echo.starts_with(b"ECHO:"), "eco no tiene prefijo ECHO: {echo:?}");
+    assert!(
+        echo.starts_with(b"ECHO:"),
+        "eco no tiene prefijo ECHO: {echo:?}"
+    );
     assert_eq!(&echo[5..], original_body);
 
     // Cleanup: cerrar stdin para que el proxy termine.
@@ -182,7 +187,10 @@ async fn proxy_reconnects_after_socket_close() {
     // Escribir frame 1 → server lo lee y cierra.
     let body1 = b"hello";
     let mut stdin_writer = stdin_write;
-    stdin_writer.write_all(&encode(body1)).await.expect("write 1");
+    stdin_writer
+        .write_all(&encode(body1))
+        .await
+        .expect("write 1");
     drop(stdin_writer);
 
     // Esperar a que el server confirme la primera conexión.

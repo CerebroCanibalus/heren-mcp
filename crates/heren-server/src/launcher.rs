@@ -47,7 +47,94 @@ pub fn plugin_source() -> PathBuf {
     )
 }
 
-/// Resuelve el ejecutable Godot (env GODOT_EXE > GODOT_PATH > PATH > dirs).
+/// Tupla de version comparable desde el nombre de fichero:
+/// (major, minor, patch, stability_rank, stage_num); stable>rc>beta>alpha>dev.
+fn parse_godot_version(file_name: &str) -> Option<(u64, u64, u64, u8, u64)> {
+    let stem = file_name.strip_prefix("Godot_v")?;
+    let ver_part = stem.split('_').next()?;
+    let (nums, tag) = match ver_part.split_once('-') {
+        Some((n, t)) => (n, t),
+        None => (ver_part, ""),
+    };
+    let mut it = nums.split('.').map(|s| s.parse::<u64>());
+    let major = it.next()?.ok()?;
+    let minor = it.next().and_then(Result::ok).unwrap_or(0);
+    let patch = it.next().and_then(Result::ok).unwrap_or(0);
+    let (rank, stage_num) = godot_stability_rank(tag);
+    Some((major, minor, patch, rank, stage_num))
+}
+
+fn godot_stability_rank(tag: &str) -> (u8, u64) {
+    let t = tag.to_lowercase();
+    for (prefix, rank) in [
+        ("stable", 5u8),
+        ("rc", 4),
+        ("beta", 3),
+        ("alpha", 2),
+        ("dev", 1),
+    ] {
+        if let Some(rest) = t.strip_prefix(prefix) {
+            return (rank, rest.parse().unwrap_or(0));
+        }
+    }
+    if t.is_empty() { (5, 0) } else { (2, 0) }
+}
+
+/// Clave de ordenacion de un candidato: version parseada (0 si generico) y
+/// preferencia por el binario sin consola a igual version.
+fn godot_candidate_key(path: &Path) -> Option<(u64, u64, u64, u8, u64, bool)> {
+    let name = path.file_name()?.to_str()?;
+    let lower = name.to_lowercase();
+    if !lower.starts_with("godot") || !lower.ends_with(".exe") {
+        return None;
+    }
+    let ver = parse_godot_version(name).unwrap_or((0, 0, 0, 2, 0));
+    Some((
+        ver.0,
+        ver.1,
+        ver.2,
+        ver.3,
+        ver.4,
+        !lower.contains("_console"),
+    ))
+}
+
+/// El exe Godot mas nuevo dentro de un directorio (escanea nombres).
+fn newest_godot_in_dir(dir: &Path) -> Option<PathBuf> {
+    let mut best: Option<((u64, u64, u64, u8, u64, bool), PathBuf)> = None;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        let Some(key) = godot_candidate_key(&path) else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(bk, _)| key > *bk) {
+            best = Some((key, path));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Directorios de busqueda: override HEREN_GODOT_SEARCH_DIRS > conocidos.
+fn godot_search_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(extra) = std::env::var("HEREN_GODOT_SEARCH_DIRS") {
+        dirs.extend(std::env::split_paths(&extra));
+    }
+    for d in GODOT_DIRS {
+        dirs.push(PathBuf::from(d));
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        dirs.push(Path::new(&local).join("Programs").join("Godot"));
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        dirs.push(Path::new(&profile).join("Downloads"));
+        dirs.push(Path::new(&profile).join(".local").join("bin"));
+    }
+    dirs
+}
+
+/// Resuelve el ejecutable Godot: override explicito (env GODOT_EXE/GODOT_PATH)
+/// manda; si no hay, la version MAS NUEVA encontrable en los dirs conocidos.
 pub fn find_godot_executable() -> Option<String> {
     for env in ["GODOT_EXE", "GODOT_PATH"] {
         if let Ok(val) = std::env::var(env) {
@@ -56,7 +143,20 @@ pub fn find_godot_executable() -> Option<String> {
             }
         }
     }
-    // Comprobar en PATH (godot).
+    let mut best: Option<((u64, u64, u64, u8, u64, bool), PathBuf)> = None;
+    for dir in godot_search_dirs() {
+        if let Some(found) = newest_godot_in_dir(&dir) {
+            if let Some(key) = godot_candidate_key(&found) {
+                if best.as_ref().is_none_or(|(bk, _)| key > *bk) {
+                    best = Some((key, found));
+                }
+            }
+        }
+    }
+    if let Some((_, p)) = best {
+        return Some(p.to_string_lossy().to_string());
+    }
+    // Fallback: PATH con los nombres historicos conocidos.
     if let Ok(paths) = std::env::var("PATH") {
         for dir in std::env::split_paths(&paths) {
             for cand in GODOT_CANDIDATES {
@@ -64,14 +164,6 @@ pub fn find_godot_executable() -> Option<String> {
                 if p.exists() {
                     return Some(p.to_string_lossy().to_string());
                 }
-            }
-        }
-    }
-    for dir in GODOT_DIRS {
-        for cand in GODOT_CANDIDATES {
-            let p = Path::new(dir).join(cand);
-            if p.exists() {
-                return Some(p.to_string_lossy().to_string());
             }
         }
     }
@@ -707,6 +799,12 @@ pub fn launch_editor(
     info!(godot = %godot, project_path, "launching Godot editor");
     let mut cmd = Command::new(&godot);
     cmd.arg("--editor").arg("--path").arg(project_path);
+    if matches!(
+        std::env::var("HEREN_HEADLESS").as_deref(),
+        Ok("1") | Ok("true") | Ok("TRUE")
+    ) {
+        cmd.arg("--headless"); // CI/sin ventana: el plugin corre igual (captura dara error accionable) (o(###o))
+    }
     cmd.env("HEREN_MCP_PORT", port.to_string());
     #[cfg(windows)]
     {
@@ -775,7 +873,9 @@ pub fn launch_agent_editor(
     let mut cmd = Command::new(&godot);
     cmd.arg("--editor").arg("--path").arg(project_path);
     // Args tras "--" van a OS.get_cmdline_user_args() y el plugin los lee para role.
-    cmd.arg("--").arg(format!("--heren-agent={agent_id}")).arg(format!("--heren-port={port}"));
+    cmd.arg("--")
+        .arg(format!("--heren-agent={agent_id}"))
+        .arg(format!("--heren-port={port}"));
     cmd.env("HEREN_MCP_PORT", port.to_string());
     // VISIBLE: sin CREATE_NO_WINDOW para que el usuario vea al agente trabajar.
     match cmd.spawn() {
@@ -1003,9 +1103,627 @@ fn normalize_cmd_path(p: &str) -> String {
     p.replace('\\', "/").trim_end_matches('/').to_lowercase()
 }
 
+/// Resultado de correr la suite del proyecto (GUT / gdUnit4 / runner script).
+#[derive(Serialize, Clone)]
+pub struct ProjectTestRun {
+    pub ok: bool,
+    pub framework: String,
+    pub tests: i64,
+    pub passed: i64,
+    pub failures: i64,
+    pub errors: i64,
+    pub skipped: i64,
+    pub exit_code: Option<i32>,
+    pub duration_ms: u128,
+    pub import_ran: bool,
+    pub report_path: Option<String>,
+    pub output_tail: String,
+    pub error: Option<String>,
+}
+
+fn tail_text(s: &str, max_chars: usize) -> String {
+    let total = s.chars().count();
+    if total <= max_chars {
+        return s.to_string();
+    }
+    s.chars().skip(total - max_chars).collect()
+}
+
+fn run_command_capture(exe: &str, args: &[&str]) -> (Option<i32>, String) {
+    match std::process::Command::new(exe).args(args).output() {
+        Ok(o) => {
+            let mut text = String::from_utf8_lossy(&o.stdout).to_string();
+            text.push_str(&String::from_utf8_lossy(&o.stderr));
+            (o.status.code(), text)
+        }
+        Err(e) => (None, format!("spawn_failed: {e}")),
+    }
+}
+
+fn xml_attr_i64(tag: &str, attr: &str) -> i64 {
+    let needle = format!("{attr}=\"");
+    let Some(start) = tag.find(&needle) else {
+        return 0;
+    };
+    let rest = &tag[start + needle.len()..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().unwrap_or(0)
+}
+
+/// Conteos JUnit (tests, failures, errors, skipped) del primer tag
+/// testsuite(s): la fuente de verdad (GUT sale con exit 0 aunque no corra
+/// ningun test; gdUnit4 igual - la trampa clasica de CI).
+fn parse_junit_counts(xml: &str) -> Option<(i64, i64, i64, i64)> {
+    let start = xml.find("<testsuite")?;
+    let end = xml[start..].find('>')? + start;
+    let tag = &xml[start..=end];
+    Some((
+        xml_attr_i64(tag, "tests"),
+        xml_attr_i64(tag, "failures"),
+        xml_attr_i64(tag, "errors"),
+        xml_attr_i64(tag, "skipped"),
+    ))
+}
+
+fn num_before_keyword(haystack_lower: &str, keyword: &str) -> Option<i64> {
+    let idx = haystack_lower.find(keyword)?;
+    let before = &haystack_lower[..idx];
+    let digits: String = before
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.chars().rev().collect::<String>().parse().ok()
+}
+
+/// Parsea lineas tipo "RESULT: 3 passed, 1 failed" (convencion runner script).
+fn parse_script_result(output: &str) -> Option<(i64, i64)> {
+    for line in output.lines() {
+        let lower = line.to_lowercase();
+        if lower.contains("passed") && lower.contains("failed") {
+            let passed = num_before_keyword(&lower, " passed")?;
+            let failed = num_before_keyword(&lower, " failed")?;
+            return Some((passed, failed));
+        }
+    }
+    None
+}
+
+fn find_gdunit_results(proj: &Path) -> Option<PathBuf> {
+    let reports = proj.join("reports");
+    if !reports.exists() {
+        return None;
+    }
+    let mut stack = vec![reports];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).ok()?.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.file_name().is_some_and(|n| n == "results.xml") {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// Corre la suite del proyecto headless y devuelve conteos fiables.
+/// Orden: override framework > GUT (addons/gut) > gdUnit4 > runner script
+/// (script_path > tests/run_tests.gd > run_tests.gd). Si falta .godot
+/// (clon fresco), importa primero o las clases serian desconocidas.
+#[allow(clippy::too_many_arguments)]
+pub fn run_project_tests(
+    project_path: &str,
+    godot_path: Option<&str>,
+    framework: Option<&str>,
+    test_dir: Option<&str>,
+    script_path: Option<&str>,
+) -> ProjectTestRun {
+    let started = std::time::Instant::now();
+    let mut run = ProjectTestRun {
+        ok: false,
+        framework: String::new(),
+        tests: 0,
+        passed: 0,
+        failures: 0,
+        errors: 0,
+        skipped: 0,
+        exit_code: None,
+        duration_ms: 0,
+        import_ran: false,
+        report_path: None,
+        output_tail: String::new(),
+        error: None,
+    };
+    let godot = match godot_path {
+        Some(p) if !p.is_empty() => p.to_string(),
+        _ => match find_godot_executable() {
+            Some(g) => g,
+            None => {
+                run.error =
+                    Some("no_godot: no se encontro ejecutable Godot (set GODOT_EXE)".into());
+                run.duration_ms = started.elapsed().as_millis();
+                return run;
+            }
+        },
+    };
+    let proj = Path::new(project_path);
+    let mut combined = String::new();
+    if !proj.join(".godot").exists() {
+        run.import_ran = true;
+        let (_, out) =
+            run_command_capture(&godot, &["--headless", "--path", project_path, "--import"]);
+        combined.push_str(&tail_text(&out, 800));
+        combined.push_str("\n--- import ----\n");
+    }
+    let fw = framework.unwrap_or("auto").to_lowercase();
+    let gut_script = proj.join("addons/gut/gut_cmdln.gd");
+    let gdunit_script = proj.join("addons/gdUnit4/bin/GdUnitCmdTool.gd");
+    let chosen: &str = if fw == "gut" || fw == "gdunit" || fw == "script" {
+        fw.as_str()
+    } else if gut_script.exists() {
+        "gut"
+    } else if gdunit_script.exists() {
+        "gdunit"
+    } else {
+        "script"
+    };
+    run.framework = chosen.to_string();
+    let dir_res: String = match test_dir {
+        Some(d) if !d.is_empty() => {
+            if d.starts_with("res://") {
+                d.to_string()
+            } else {
+                format!("res://{d}")
+            }
+        }
+        _ => "res://tests".to_string(),
+    };
+    match chosen {
+        "gut" => {
+            if !gut_script.exists() {
+                run.error = Some("gut_no_encontrado: falta addons/gut/gut_cmdln.gd (instala GUT o usa framework=script)".into());
+            } else {
+                let report_rel = ".heren/reports/gut-junit.xml";
+                let _ = std::fs::create_dir_all(proj.join(".heren/reports"));
+                let report_arg = format!("-gjunit_xml_file=res://{report_rel}");
+                let gdir_arg = format!("-gdir={dir_res}");
+                let (code, out) = run_command_capture(
+                    &godot,
+                    &[
+                        "--headless",
+                        "--path",
+                        project_path,
+                        "-s",
+                        "addons/gut/gut_cmdln.gd",
+                        &gdir_arg,
+                        &report_arg,
+                        "-gexit",
+                    ],
+                );
+                run.exit_code = code;
+                combined.push_str(&out);
+                run.report_path = Some(report_rel.to_string());
+                match std::fs::read_to_string(proj.join(report_rel)) {
+                    Ok(xml) => match parse_junit_counts(&xml) {
+                        Some((tests, failures, errors, skipped)) => {
+                            run.tests = tests;
+                            run.failures = failures;
+                            run.errors = errors;
+                            run.skipped = skipped;
+                            run.passed = tests - failures - errors - skipped;
+                            if tests == 0 {
+                                run.error = Some(format!(
+                                    "sin_tests: GUT no ejecuto tests en {dir_res} (su exit 0 es trampa clasica)"
+                                ));
+                            } else {
+                                run.ok = failures == 0 && errors == 0;
+                            }
+                        }
+                        None => {
+                            run.error =
+                                Some("gut_report_invalido: JUnit de GUT sin testsuite".into())
+                        }
+                    },
+                    Err(e) => {
+                        run.error = Some(format!("gut_sin_reporte: {e} (revisa output_tail)"))
+                    }
+                }
+            }
+        }
+        "gdunit" => {
+            if !gdunit_script.exists() {
+                run.error =
+                    Some("gdunit_no_encontrado: falta addons/gdUnit4/bin/GdUnitCmdTool.gd".into());
+            } else {
+                let (code, out) = run_command_capture(
+                    &godot,
+                    &[
+                        "--headless",
+                        "--path",
+                        project_path,
+                        "-s",
+                        "res://addons/gdUnit4/bin/GdUnitCmdTool.gd",
+                        "-a",
+                        &dir_res,
+                        "--ignoreHeadlessMode",
+                    ],
+                );
+                run.exit_code = code;
+                combined.push_str(&out);
+                match find_gdunit_results(proj) {
+                    Some(report) => {
+                        run.report_path = Some(report.to_string_lossy().to_string());
+                        match std::fs::read_to_string(&report) {
+                            Ok(xml) => match parse_junit_counts(&xml) {
+                                Some((tests, failures, errors, skipped)) => {
+                                    run.tests = tests;
+                                    run.failures = failures;
+                                    run.errors = errors;
+                                    run.skipped = skipped;
+                                    run.passed = tests - failures - errors - skipped;
+                                    if tests == 0 {
+                                        run.error = Some(format!(
+                                            "sin_tests: gdUnit4 no ejecuto tests en {dir_res}"
+                                        ));
+                                    } else {
+                                        run.ok = failures == 0 && errors == 0;
+                                    }
+                                }
+                                None => {
+                                    run.error = Some(
+                                        "gdunit_report_invalido: results.xml sin testsuite".into(),
+                                    )
+                                }
+                            },
+                            Err(e) => run.error = Some(format!("gdunit_sin_reporte: {e}")),
+                        }
+                    }
+                    None => {
+                        run.error = Some(if code == Some(103) {
+                            "gdunit_headless: falta --ignoreHeadlessMode (exit 103)".into()
+                        } else {
+                            "gdunit_sin_reporte: no se genero results.xml (sin tests? revisa output_tail)".into()
+                        });
+                    }
+                }
+            }
+        }
+        _ => {
+            let script_res: Option<String> = match script_path {
+                Some(s) if !s.is_empty() => Some(if s.starts_with("res://") {
+                    s.to_string()
+                } else {
+                    format!("res://{s}")
+                }),
+                _ => ["tests/run_tests.gd", "run_tests.gd"]
+                    .iter()
+                    .find(|c| proj.join(c).exists())
+                    .map(|c| format!("res://{c}")),
+            };
+            match script_res {
+                None => {
+                    run.error = Some("no_test_framework: instala GUT o gdUnit4, o pasa script_path / tests/run_tests.gd".into());
+                }
+                Some(script) => {
+                    let (code, out) = run_command_capture(
+                        &godot,
+                        &["--headless", "--path", project_path, "--script", &script],
+                    );
+                    run.exit_code = code;
+                    combined.push_str(&out);
+                    match parse_script_result(&out) {
+                        Some((passed, failed)) => {
+                            run.passed = passed;
+                            run.failures = failed;
+                            run.tests = passed + failed;
+                            run.ok = failed == 0 && passed > 0;
+                            if passed == 0 && failed == 0 {
+                                run.error = Some("sin_tests: el runner no reporta tests (RESULT: N passed, M failed)".into());
+                            }
+                        }
+                        None => {
+                            run.ok = code == Some(0);
+                            if !run.ok {
+                                run.error = Some("runner_sin_resultado: sin linea RESULT y exit!=0 (revisa output_tail)".into());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    run.output_tail = tail_text(&combined, 3000);
+    run.duration_ms = started.elapsed().as_millis();
+    run
+}
+
+/// Resultado de un export headless (`--export-release`).
+#[derive(Serialize, Clone)]
+pub struct ExportRun {
+    pub ok: bool,
+    pub preset: String,
+    pub available_presets: Vec<String>,
+    pub output_path: Option<String>,
+    pub exit_code: Option<i32>,
+    pub duration_ms: u128,
+    pub output_tail: String,
+    pub error: Option<String>,
+}
+
+/// Parsea (name, export_path) de cada [preset.N] en export_presets.cfg.
+fn parse_export_presets(cfg_text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut cur: Option<(String, String)> = None;
+    let push_cur = |cur: &mut Option<(String, String)>, out: &mut Vec<(String, String)>| {
+        if let Some((name, path)) = cur.take() {
+            if !name.is_empty() {
+                out.push((name, path));
+            }
+        }
+    };
+    for raw in cfg_text.lines() {
+        let line = raw.trim();
+        if line.starts_with("[preset.") {
+            push_cur(&mut cur, &mut out);
+            cur = Some((String::new(), String::new()));
+        } else if let Some(slot) = cur.as_mut() {
+            if let Some(v) = line.strip_prefix("name=") {
+                slot.0 = v.trim().trim_matches('"').to_string();
+            } else if let Some(v) = line.strip_prefix("export_path=") {
+                slot.1 = v.trim().trim_matches('"').to_string();
+            }
+        }
+    }
+    push_cur(&mut cur, &mut out);
+    out
+}
+
+/// Nombre de la carpeta de templates para una version: "4.8.stable", "4.7.1.stable"...
+fn templates_version_name(ver: (u64, u64, u64, u8, u64)) -> String {
+    let (maj, min, patch, rank, stage) = ver;
+    let word = match rank {
+        5 => "stable".to_string(),
+        4 => format!("rc{stage}"),
+        3 => format!("beta{stage}"),
+        2 => format!("alpha{stage}"),
+        _ => format!("dev{stage}"),
+    };
+    if patch > 0 {
+        format!("{maj}.{min}.{patch}.{word}")
+    } else {
+        format!("{maj}.{min}.{word}")
+    }
+}
+
+fn export_templates_dir_for(godot_exe: &Path) -> Option<PathBuf> {
+    let ver_name = godot_exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(parse_godot_version)
+        .map(templates_version_name)?;
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        return Some(
+            Path::new(&appdata)
+                .join("Godot")
+                .join("export_templates")
+                .join(ver_name),
+        );
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return Some(
+            Path::new(&home)
+                .join(".local")
+                .join("share")
+                .join("godot")
+                .join("export_templates")
+                .join(ver_name),
+        );
+    }
+    None
+}
+
+fn resolve_output_path(proj: &Path, raw: &str) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("res://") {
+        return proj.join(rest);
+    }
+    let p = Path::new(raw);
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        proj.join(p)
+    }
+}
+
+/// Export headless de un preset (`godot --headless --export-release`).
+/// Errores accionables: presets ausentes, templates no instalados (ruta
+/// exacta), output no definido. La salida la escribe Godot.
+#[allow(clippy::too_many_arguments)]
+pub fn run_export(
+    project_path: &str,
+    godot_path: Option<&str>,
+    preset: Option<&str>,
+    output_path: Option<&str>,
+) -> ExportRun {
+    let started = std::time::Instant::now();
+    let mut run = ExportRun {
+        ok: false,
+        preset: String::new(),
+        available_presets: Vec::new(),
+        output_path: None,
+        exit_code: None,
+        duration_ms: 0,
+        output_tail: String::new(),
+        error: None,
+    };
+    let godot = match godot_path {
+        Some(p) if !p.is_empty() => p.to_string(),
+        _ => match find_godot_executable() {
+            Some(g) => g,
+            None => {
+                run.error =
+                    Some("no_godot: no se encontro ejecutable Godot (set GODOT_EXE)".into());
+                run.duration_ms = started.elapsed().as_millis();
+                return run;
+            }
+        },
+    };
+    let proj = Path::new(project_path);
+    let cfg_text = match std::fs::read_to_string(proj.join("export_presets.cfg")) {
+        Ok(t) => t,
+        Err(e) => {
+            run.error = Some(format!(
+                "presets_no_encontrados: export_presets.cfg en {project_path}: {e}"
+            ));
+            run.duration_ms = started.elapsed().as_millis();
+            return run;
+        }
+    };
+    let presets = parse_export_presets(&cfg_text);
+    run.available_presets = presets.iter().map(|(n, _)| n.clone()).collect();
+    if presets.is_empty() {
+        run.error = Some("sin_presets: export_presets.cfg no define ningun preset".into());
+        run.duration_ms = started.elapsed().as_millis();
+        return run;
+    }
+    let chosen = match preset {
+        Some(want) => match presets.iter().find(|(n, _)| n == want) {
+            Some(p) => p.clone(),
+            None => {
+                run.error = Some(format!(
+                    "preset_desconocido: '{want}'. Disponibles: {}",
+                    run.available_presets.join(", ")
+                ));
+                run.duration_ms = started.elapsed().as_millis();
+                return run;
+            }
+        },
+        None => presets[0].clone(),
+    };
+    run.preset = chosen.0.clone();
+    match export_templates_dir_for(Path::new(&godot)) {
+        Some(dir) => {
+            let populated =
+                dir.exists() && std::fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_some());
+            if !populated {
+                run.error = Some(format!(
+                    "templates_no_instalados: falta {} (Editor > Export > Manage Export Templates)",
+                    dir.display()
+                ));
+                run.duration_ms = started.elapsed().as_millis();
+                return run;
+            }
+        }
+        None => {
+            run.error =
+                Some("templates_sin_ruta: no pude resolver el dir de export templates".into());
+            run.duration_ms = started.elapsed().as_millis();
+            return run;
+        }
+    }
+    let output: PathBuf = match output_path {
+        Some(o) if !o.is_empty() => resolve_output_path(proj, o),
+        _ if !chosen.1.is_empty() => resolve_output_path(proj, &chosen.1),
+        _ => {
+            run.error = Some(
+                "output_path_requerido: pasa output_path (el preset no define export_path)".into(),
+            );
+            run.duration_ms = started.elapsed().as_millis();
+            return run;
+        }
+    };
+    if let Some(parent) = output.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    run.output_path = Some(output.to_string_lossy().to_string());
+    let (code, out) = run_command_capture(
+        &godot,
+        &[
+            "--headless",
+            "--path",
+            project_path,
+            "--export-release",
+            &chosen.0,
+            &output.to_string_lossy(),
+        ],
+    );
+    run.exit_code = code;
+    run.output_tail = tail_text(&out, 3000);
+    run.ok = code == Some(0) && output.exists();
+    if !run.ok && run.error.is_none() {
+        run.error = Some(format!(
+            "export_fallido: exit={code:?} (revisa output_tail; templates del preset?)"
+        ));
+    }
+    run.duration_ms = started.elapsed().as_millis();
+    run
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_preset_parsing_and_template_names() {
+        let cfg = "\n[preset.0]\n\nname=\"Windows Desktop\"\nplatform=\"Windows Desktop\"\nexport_path=\"build/win/game.exe\"\n\n[preset.1]\n\nname=\"Linux/X11\"\nplatform=\"Linux/X11\"\nexport_path=\"\"\n";
+        let parsed = parse_export_presets(cfg);
+        assert_eq!(parsed.len(), 2, "presets parseados: {parsed:?}");
+        assert_eq!(parsed[0].0, "Windows Desktop");
+        assert_eq!(parsed[0].1, "build/win/game.exe");
+        assert_eq!(parsed[1].0, "Linux/X11");
+        assert!(parsed[1].1.is_empty());
+        assert_eq!(templates_version_name((4, 8, 0, 5, 0)), "4.8.stable");
+        assert_eq!(templates_version_name((4, 7, 1, 5, 0)), "4.7.1.stable");
+        assert_eq!(templates_version_name((4, 8, 0, 3, 3)), "4.8.beta3");
+    }
+
+    #[test]
+    fn test_result_parsers() {
+        // GUT junit (raiz testsuites) y gdUnit results.xml comparten parseo.
+        let gut = r#"<testsuites tests="5" failures="1" errors="0" skipped="1"></testsuites>"#;
+        assert_eq!(parse_junit_counts(gut), Some((5, 1, 0, 1)));
+        let gd = r#"<testsuites name="gdUnit" tests="3" failures="0" errors="1"></testsuites>"#;
+        assert_eq!(parse_junit_counts(gd), Some((3, 0, 1, 0)));
+        assert!(parse_junit_counts("<html>sin tests</html>").is_none());
+        // Runner script: convencion RESULT con trampa de numero extra al final.
+        assert_eq!(
+            parse_script_result("RESULT: 2 passed, 0 failed"),
+            Some((2, 0))
+        );
+        assert_eq!(
+            parse_script_result("1 passed, 1 failed (3 total)"),
+            Some((1, 1))
+        );
+        assert!(parse_script_result("sin resumen aqui").is_none());
+    }
+
+    #[test]
+    fn godot_version_parse_and_order() {
+        let cases: &[((u64, u64, u64, u8, u64), &str)] = &[
+            ((4, 8, 0, 5, 0), "Godot_v4.8-stable_win64.exe"),
+            ((4, 7, 1, 5, 0), "Godot_v4.7.1-stable_win64.exe"),
+            ((4, 8, 0, 3, 3), "Godot_v4.8-beta3_win64.exe"),
+            ((4, 7, 0, 4, 2), "Godot_v4.7-rc2_win64.exe"),
+            ((4, 6, 1, 5, 0), "Godot_v4.6.1-stable_win64_console.exe"),
+        ];
+        for (want, name) in cases {
+            assert_eq!(parse_godot_version(name), Some(*want), "{name}");
+        }
+        assert!(
+            parse_godot_version("Godot_v4.8-stable_win64.exe")
+                > parse_godot_version("Godot_v4.7.1-stable_win64.exe")
+        );
+        assert!(
+            parse_godot_version("Godot_v4.8-beta3_win64.exe")
+                > parse_godot_version("Godot_v4.7.1-stable_win64.exe"),
+            "minor manda sobre estabilidad"
+        );
+        assert!(parse_godot_version("godot.windows.editor.x86_64.exe").is_none());
+    }
 
     #[test]
     fn normalize_cmd_path_slashes_trailing() {

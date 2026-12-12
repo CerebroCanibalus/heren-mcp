@@ -72,3 +72,14 @@ crates/heren-server/target/
 .godot/
 .import/
 *.uid
+
+# Secretos locales (nunca versionar credenciales; la plantilla si va)
+.env
+.env.*
+!.env.example
+
+# Documentacion interna: no se publica (roadmaps, auditorias, memoria del agente)
+AGENTS.md
+banner.md
+AUDIT-*.md
+docs/redesign-*.md

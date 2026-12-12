@@ -49,9 +49,9 @@ use std::process::Child;
 use clap::{Args, Parser, Subcommand};
 use thiserror::Error;
 
-pub use frame::{encode, FrameParser, FrameError, ParseOutcome};
+pub use frame::{FrameError, FrameParser, ParseOutcome, encode};
 pub use launcher::{AutoLauncher, LaunchConfig, LauncherError};
-pub use proxy::{run_proxy_loop, ProxyError};
+pub use proxy::{ProxyError, run_proxy_loop};
 
 /// Argumentos CLI del sub-comando `lsp-bridge`.
 #[derive(Debug, Args, Clone)]
@@ -183,7 +183,10 @@ pub async fn run_bridge(args: BridgeArgs) -> Result<(), BridgeError> {
         let connect_result = try_connect(&cfg.lsp_host, cfg.lsp_port, 2000).await;
         if let Ok(stream) = connect_result {
             if cfg.verbose {
-                eprintln!("[heren-lsp] connected to LSP at {}:{}", cfg.lsp_host, cfg.lsp_port);
+                eprintln!(
+                    "[heren-lsp] connected to LSP at {}:{}",
+                    cfg.lsp_host, cfg.lsp_port
+                );
             }
             (cfg.lsp_host.clone(), cfg.lsp_port, stream)
         } else if cfg.auto_launch_godot {
@@ -311,7 +314,11 @@ async fn try_connect(
 /// si el usuario quiere el MCP server (sin args o con args desconocidos para
 /// OpenCode) o el LSP bridge (`lsp-bridge`).
 #[derive(Debug, Parser)]
-#[command(name = "heren-server", version, about = "Heren MCP server (Godot EditorPlugin bridge)")]
+#[command(
+    name = "heren-server",
+    version,
+    about = "Heren MCP server (Godot EditorPlugin bridge)"
+)]
 pub struct TopLevelCli {
     #[command(subcommand)]
     pub command: Option<LspCommand>,
@@ -368,8 +375,7 @@ mod tests {
 
     #[test]
     fn no_auto_launch_disables() {
-        let cli =
-            TopLevelCli::parse_from(["heren-server", "lsp-bridge", "--no-auto-launch-godot"]);
+        let cli = TopLevelCli::parse_from(["heren-server", "lsp-bridge", "--no-auto-launch-godot"]);
         let args = extract_bridge_args(cli);
         let cfg = args.into_config();
         assert!(!cfg.auto_launch_godot);
@@ -515,4 +521,3 @@ mod tests {
         drop(l_b);
     }
 }
-

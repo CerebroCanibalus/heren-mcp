@@ -26,3 +26,6 @@ enabled=PackedStringArray("res://addons/heren/plugin.cfg")
 
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
+
+[autoload]
+HerenRuntime="*res://addons/heren/runtime/heren_runtime.gd"

@@ -181,7 +181,7 @@ fn tool_call_argument_marshalling_latency_is_acceptable() {
 fn schema_enforces_action_parameter() {
     // Sanity: las tools centralizadas deben exponer `action`. Excepciones
     // legítimas (no son "1 tool N acciones"): `health` (solo project_path).
-    const TOOLS_WITHOUT_ACTION: &[&str] = &["health"];
+    const TOOLS_WITHOUT_ACTION: &[&str] = &["health", "inspect", "run_script"];
 
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     rt.block_on(async {

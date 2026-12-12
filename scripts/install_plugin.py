@@ -28,6 +28,20 @@ from pathlib import Path
 # Repo root: tools/install_plugin.py -> parents[1]
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SOURCE = REPO_ROOT / "addons" / "heren"
+# Skill OpenCode V2 que el instalador deja en el proyecto Godot destino
+# (.opencode/skills/heren-godot/) para que cualquier agente prefiera el MCP.
+SKILL_SOURCE = REPO_ROOT / "opencode" / "skills" / "heren-godot"
+SKILL_DEST_REL = Path(".opencode") / "skills" / "heren-godot"
+# Bloque que el instalador añade al .gitignore del proyecto destino: el
+# plugin es un artefacto LOCAL de esta máquina (binario + editor concretos);
+# en repos compartidos no debe versionarse ni molestar a otros.
+GITIGNORE_MARKER = "# --- Heren MCP (instalado localmente, no versionar) ---"
+GITIGNORE_ENTRIES = (
+    "addons/heren/",
+    ".heren/",
+    ".opencode/skills/heren-godot/",
+)
+AUTOLOAD_LINE = 'HerenRuntime="*res://addons/heren/runtime/heren_runtime.gd"'
 PLUGIN_LINE = 'enabled=PackedStringArray("res://addons/heren/plugin.cfg")'
 # Línea vieja (formato Godot 3/manual) que debe NORMALIZARSE al formato 4.
 OLD_PLUGIN_RE = re.compile(
@@ -42,7 +56,9 @@ def ensure_no_bom(path: Path) -> None:
         path.write_bytes(data[3:])
 
 
-def _source_files_match(source: Path, dst: Path, *, content_aware: bool = False) -> bool:
+def _source_files_match(
+    source: Path, dst: Path, *, content_aware: bool = False
+) -> bool:
     """¿TODOS los archivos del source existen en dst? (instalación completa)
 
     Por defecto solo chequea existencia. Si content_aware=True, también
@@ -84,6 +100,93 @@ def _normalize_enabled(pg: Path) -> None:
     ensure_no_bom(pg)
 
 
+def _ensure_gitignore(project: Path, *, dry_run: bool = False) -> str:
+    """Añade el bloque Heren al .gitignore del proyecto (idempotente).
+
+    Crea el archivo si no existe. En dry-run no toca disco."""
+    gi = project / ".gitignore"
+    block = GITIGNORE_MARKER + "\n" + "\n".join(GITIGNORE_ENTRIES) + "\n"
+    if gi.exists():
+        text = gi.read_text(encoding="utf-8", errors="replace")
+        if GITIGNORE_MARKER in text:
+            return "gitignore ya actualizado"
+        if not dry_run:
+            sep = "" if text.endswith("\n") or not text else "\n"
+            gi.write_text(text + sep + "\n" + block, encoding="utf-8")
+        return "gitignore: bloque Heren añadido" + (" (dry-run)" if dry_run else "")
+    if not dry_run:
+        gi.write_text(block, encoding="utf-8")
+    return "gitignore creado con bloque Heren" + (" (dry-run)" if dry_run else "")
+
+
+def _remove_gitignore_block(project: Path) -> None:
+    """Quita solo las líneas del bloque Heren (las demás quedan intactas)."""
+    gi = project / ".gitignore"
+    if not gi.exists():
+        return
+    lines = gi.read_text(encoding="utf-8", errors="replace").splitlines()
+    kept = [
+        ln
+        for ln in lines
+        if ln.strip() != GITIGNORE_MARKER and ln.strip() not in GITIGNORE_ENTRIES
+    ]
+    gi.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
+
+
+def _install_skill(project: Path, *, dry_run: bool = False) -> str:
+    """Copia la skill OpenCode heren-godot (directorio completo: SKILL.md +
+    references/ bajo demanda) al proyecto destino."""
+    if not (SKILL_SOURCE / "SKILL.md").exists():
+        return "skill: fuente no encontrada (skip)"
+    dst = project / SKILL_DEST_REL
+    src_files = [f for f in SKILL_SOURCE.rglob("*") if f.is_file()]
+    synced = all(
+        (dst / f.relative_to(SKILL_SOURCE)).exists()
+        and (dst / f.relative_to(SKILL_SOURCE)).read_bytes() == f.read_bytes()
+        for f in src_files
+    )
+    if synced:
+        return "skill ya sincronizada"
+    if not dry_run:
+        for f in src_files:
+            target = dst / f.relative_to(SKILL_SOURCE)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(f, target)
+    return "skill instalada en .opencode/skills/heren-godot/" + (
+        " (dry-run)" if dry_run else ""
+    )
+
+
+def _ensure_autoload(project: Path, *, dry_run: bool = False) -> str:
+    """Registra el autoload del runtime bridge en project.godot (idempotente).
+    Sin el autoload, el juego en curso no se anuncia como peer 'runtime'."""
+    pg = project / "project.godot"
+    text = pg.read_text(encoding="utf-8", errors="replace")
+    if AUTOLOAD_LINE in text:
+        return "autoload runtime ya registrado"
+    if not dry_run:
+        if "[autoload]" in text:
+            text = text.replace("[autoload]", "[autoload]\n" + AUTOLOAD_LINE, 1)
+        else:
+            sep = "" if text.endswith("\n") else "\n"
+            text = text + sep + "\n[autoload]\n" + AUTOLOAD_LINE + "\n"
+        pg.write_text(text, encoding="utf-8")
+        ensure_no_bom(pg)
+    return "autoload runtime registrado" + (" (dry-run)" if dry_run else "")
+
+
+def _remove_autoload_line(project: Path) -> None:
+    """Quita solo la linea del autoload HerenRuntime (uninstall)."""
+    pg = project / "project.godot"
+    if not pg.exists():
+        return
+    lines = pg.read_text(encoding="utf-8", errors="replace").splitlines()
+    kept = [ln for ln in lines if ln.strip() != AUTOLOAD_LINE]
+    if len(kept) != len(lines):
+        pg.write_text("\n".join(kept) + "\n", encoding="utf-8")
+        ensure_no_bom(pg)
+
+
 def install(
     project: Path, source: Path, *, force: bool = False, dry_run: bool = False
 ) -> tuple[bool, str]:
@@ -99,11 +202,22 @@ def install(
     if (dst / "plugin.cfg").exists() and _source_files_match(
         source, dst, content_aware=content_aware
     ):
-        msg = "already installed (addons/heren synced)" if force else \
-            "already installed (addons/heren/plugin.cfg exists)"
+        msg = (
+            "already installed (addons/heren synced)"
+            if force
+            else "already installed (addons/heren/plugin.cfg exists)"
+        )
         if not dry_run:
             _normalize_enabled(project / "project.godot")
-        return False, msg
+        # Aunque el plugin ya esté, la skill y el .gitignore pueden faltar
+        # (instalaciones viejas): se aseguran siempre.
+        extra = (
+            _install_skill(project, dry_run=dry_run)
+            + "; "
+            + _ensure_gitignore(project, dry_run=dry_run)
+        )
+        extra += "; " + _ensure_autoload(project, dry_run=dry_run)
+        return False, msg + f" + {extra}"
 
     # Diff: qué archivos cambiaron/son nuevos/faltan en dst.
     changes: dict[str, list[str]] = {"new": [], "modified": [], "deleted": []}
@@ -120,14 +234,20 @@ def install(
         for rel in dst_files - src_files:
             changes["deleted"].append(str(rel))
 
-    n_changed = sum(len(v) for v in changes.values())
     summary = (
         f"{len(changes['new'])} new, {len(changes['modified'])} modified, "
         f"{len(changes['deleted'])} deleted"
     )
 
     if dry_run:
-        return True, f"[dry-run] would sync: {summary}"
+        return True, (
+            f"[dry-run] would sync: {summary}; "
+            + _install_skill(project, dry_run=True)
+            + "; "
+            + _ensure_gitignore(project, dry_run=True)
+            + "; "
+            + _ensure_autoload(project, dry_run=True)
+        )
 
     # Copia incremental: archivos nuevos/modificados se sobreescriben; los
     # borrados se eliminan (preserva archivos del usuario SOLO si no están
@@ -156,10 +276,12 @@ def install(
     had_old = OLD_PLUGIN_RE.search(pg.read_text(encoding="utf-8")) is not None
     _normalize_enabled(pg)
     force_tag = " (force)" if force else ""
+    extra = _install_skill(project) + "; " + _ensure_gitignore(project)
+    extra += "; " + _ensure_autoload(project)
     if had_old:
-        msg = f"synced{force_tag} to {dst} ({summary}) + normalized [editor_plugins]"
+        msg = f"synced{force_tag} to {dst} ({summary}) + normalized [editor_plugins] + {extra}"
     else:
-        msg = f"synced{force_tag} to {dst} ({summary}) + enabled in project.godot"
+        msg = f"synced{force_tag} to {dst} ({summary}) + enabled in project.godot + {extra}"
     return True, msg
 
 
@@ -167,6 +289,12 @@ def uninstall(project: Path) -> tuple[bool, str]:
     dst = project / "addons" / "heren"
     if dst.exists():
         shutil.rmtree(dst)
+
+    skill_dst = project / SKILL_DEST_REL
+    if skill_dst.exists():
+        shutil.rmtree(skill_dst)
+    _remove_gitignore_block(project)
+    _remove_autoload_line(project)
 
     pg = project / "project.godot"
     if pg.exists():
@@ -198,7 +326,7 @@ def main() -> None:
         "--force",
         action="store_true",
         help="content-aware sync: detecta archivos modificados y los actualiza "
-             "(sin --force, asume que ya está sincronizado si plugin.cfg existe)",
+        "(sin --force, asume que ya está sincronizado si plugin.cfg existe)",
     )
     parser.add_argument(
         "--dry-run",

@@ -57,10 +57,7 @@ fn offline_for_ms(project_path: &str) -> u64 {
 
 /// El editor conectó → limpiar el marcador (ya no es zombie).
 fn mark_editor_online(project_path: &str) {
-    editor_offline_since()
-        .lock()
-        .unwrap()
-        .remove(project_path);
+    editor_offline_since().lock().unwrap().remove(project_path);
 }
 
 /// 🐛 Guard de seguridad antes de CUALQUIER `close_editor` (2026-09-28).
@@ -128,7 +125,11 @@ fn get_last_project() -> Option<String> {
 }
 
 /// Server FlojoMCP: struct marcado con #[flojo_mcp].
-#[flojo_mcp(name = "heren-server", version = "4.1.0")]
+#[flojo_mcp(
+    name = "heren-server",
+    version = "6.0.0",
+    instructions = "Heren (Godot): para escenas, nodos y animaciones usa primero inspect y run_script (worker GDScript transaccional con ctx); nunca edites .tscn/.tres a mano. En Code Mode descubre las tools con search({namespace: \"heren\"})."
+)]
 pub struct Heren;
 
 /// Resuelve el project_path: el editor conectado ES la sesión (ADR-004).
@@ -148,18 +149,29 @@ async fn resolve_project(project_path: Option<&str>) -> Result<String, ToolError
         return Ok(last);
     }
     // 3. Un solo proyecto conectado → usarlo
-    let projects = crate::registry::EditorRegistry::global().connected_projects().await;
+    let projects = crate::registry::EditorRegistry::global()
+        .connected_projects()
+        .await;
     if projects.len() == 1 {
         let sole = projects[0].clone();
         set_last_project(&sole);
         return Ok(sole);
     }
     // 4. Múltiples o ninguno → error con diagnóstico
-    let editors = crate::registry::EditorRegistry::global().connected_editors().await;
+    let editors = crate::registry::EditorRegistry::global()
+        .connected_editors()
+        .await;
     let detail = if editors.is_empty() {
         "ningún editor conectado".to_string()
     } else {
-        format!("proyectos conectados: {}", editors.iter().map(|(p, _, _)| p.clone()).collect::<Vec<_>>().join(", "))
+        format!(
+            "proyectos conectados: {}",
+            editors
+                .iter()
+                .map(|(p, _, _)| p.clone())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
     };
     Err(ToolError::invalid_params(format!(
         "project_path required — {detail}. Pasa project_path explícito o abre Godot con el plugin y vuelve a llamar."
@@ -254,13 +266,14 @@ async fn ensure_editor_connected(
     // relanzábamos → bucle de kill+launch en cada tool call.
     if crate::launcher::is_editor_running(project_path) {
         let waited = offline_for_ms(project_path);
-        if waited < crate::constants::EDITOR_ZOMBIE_GRACE_MS {
-            return Err(ToolError::internal(format!(
-                "editor_arrancando: el proceso de Godot lleva {waited}ms sin conectar al WS \
-                 (margen de gracia: {}ms). No lo cierro — puede estar importando \
-                 recursos. Reintenta en unos segundos, o espera a que termine de abrir.",
-                crate::constants::EDITOR_ZOMBIE_GRACE_MS,
-            )));
+        // Esperar DENTRO de la llamada (2026-12-10): antes se devolvia
+        // editor_arrancando y el agente reintentaba a ciegas en cada tool
+        // call. El plugin reconecta solo via discovery (~1s); si tras el
+        // margen sigue sin conectar, es zombie confirmado y se relanza.
+        let remaining_ms = crate::constants::EDITOR_ZOMBIE_GRACE_MS.saturating_sub(waited);
+        if wait_for_editor_connected(registry, project_path, remaining_ms).await {
+            mark_editor_online(project_path);
+            return Ok(());
         }
         // Margen agotado → zombie confirmado. Sigue el kill de launch_editor.
         info!(
@@ -288,25 +301,60 @@ async fn ensure_editor_connected(
             outcome.msg, project_path
         )));
     }
-    let deadline = std::time::Instant::now()
-        + std::time::Duration::from_millis(crate::constants::EDITOR_CONNECT_TIMEOUT_MS);
-    let mut wait_ms = 0u64;
-    while std::time::Instant::now() < deadline {
-        tokio::time::sleep(std::time::Duration::from_millis(
-            crate::constants::EDITOR_CONNECT_POLL_MS,
-        ))
-        .await;
-        wait_ms += crate::constants::EDITOR_CONNECT_POLL_MS;
-        if registry.has_editor(project_path).await {
-            mark_editor_online(project_path);
-            return Ok(());
-        }
+    // Tras lanzar, esperar el margen completo (no solo CONNECT_TIMEOUT):
+    // un proyecto grande importa recursos y compila shaders al arrancar, y
+    // el timeout corto solo obligaba al agente a reintentar a ciegas.
+    let wait_ms = crate::constants::EDITOR_ZOMBIE_GRACE_MS;
+    if wait_for_editor_connected(registry, project_path, wait_ms).await {
+        mark_editor_online(project_path);
+        return Ok(());
     }
     Err(ToolError::internal(format!(
         "editor lanzado pero NO conecto al WS server en {wait_ms}ms. \
          Posibles causas: crash al arrancar, plugin con SCRIPT ERROR, puerto WS ocupado. \
          Usa health (diagnose=true) para el debugger unificado."
     )))
+}
+
+/// Espera dentro de la llamada actual a que el editor conecte al WS
+/// (poll cada 250 ms). True si conecto antes del deadline.
+async fn wait_for_editor_connected(
+    registry: &EditorRegistry,
+    project_path: &str,
+    timeout_ms: u64,
+) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    loop {
+        if registry.has_editor(project_path).await {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
+/// Forward a un peer con rol runtime (Fase 4). NO auto-lanza editor: el
+/// runtime es el juego que el usuario lanzo con el autoload HerenRuntime.
+async fn forward_runtime(
+    registry: &EditorRegistry,
+    project_path: &str,
+    tool_name: &str,
+    args: Value,
+) -> Result<Value, ToolError> {
+    if !registry.has_editor_with_role(project_path, "runtime").await {
+        return Err(ToolError::invalid_params(format!(
+            "runtime_no_conectado: no hay juego conectado para {project_path}. \
+             Anade el autoload HerenRuntime (res://addons/heren/runtime/heren_runtime.gd) \
+             al proyecto, lanza el juego y reintenta; o usa target=editor (defecto)."
+        )));
+    }
+    let raw = registry
+        .call_tool_with_role(tool_name, args, project_path, Some("runtime"))
+        .await
+        .map_err(ToolError::internal)?;
+    Ok(unwrap_result(&raw))
 }
 
 /// Reenvía tools/call al editor y devuelve el resultado desenvuelto.
@@ -319,7 +367,9 @@ async fn forward(
     args: Value,
 ) -> Result<Value, ToolError> {
     ensure_editor_connected(project_path, None, registry).await?;
-    let raw = registry.call_tool(tool_name, args, project_path).await
+    let raw = registry
+        .call_tool(tool_name, args, project_path)
+        .await
         .map_err(ToolError::internal)?;
     Ok(unwrap_result(&raw))
 }
@@ -392,7 +442,11 @@ fn ws_port() -> u16 {
 // ============================================================
 
 #[tool(
-    description = "Health check del server y de los editores conectados. Con diagnose=true ejecuta el debugger unificado (integridad plugin + grafo headless en sandbox). Sin project_path: estado global (versiones, conexiones, env vars). Con project_path: detalle de ese proyecto (conexión, versiones, dirty, unexpected_close). La conexión de editores es AUTO-MANAGIDA: no hay tool session — el server lanza el editor si hace falta."
+    description = "Health check del server y de los editores conectados. Con diagnose=true ejecuta el debugger unificado (integridad plugin + grafo headless en sandbox). Sin project_path: estado global (versiones, conexiones, env vars). Con project_path: detalle de ese proyecto (conexión, versiones, dirty, unexpected_close). La conexión de editores es AUTO-MANAGIDA: no hay tool session — el server lanza el editor si hace falta.",
+    read_only_hint = true,
+    destructive_hint = false,
+    idempotent_hint = true,
+    open_world_hint = false
 )]
 #[allow(clippy::too_many_arguments)]
 async fn health(
@@ -466,6 +520,7 @@ async fn health(
             "plugin_stale": is_stale,
             "plugin_stale_remedy": stale_msg,
             "dirty_scenes": dirty,
+            "runtime_connected": registry.has_editor_with_role(&proj, "runtime").await,
             "unexpected_close": unexpected.is_some(),
             "unexpected_close_dirty": unexpected.unwrap_or_default(),
         });
@@ -506,7 +561,10 @@ async fn health(
 // allow: los parámetros los dicta el schema MCP de la tool unificada.
 #[allow(clippy::too_many_arguments)]
 #[tool(
-    description = "Escenas: get_open_scenes|get_edited_scene_root|open|save|create|unload|plan|orchestrate|validate|commit|status|list. Flujo planning: el state (plan, qa, lock, mode) vive en el plugin-registry (single source of truth) — el server NO mantiene estado paralelo. plan_file (path JSON) escribe el ScenePlan; orchestrate ejecuta el batch vía coder pure-logic; validate hace QA dual-engine; commit guarda+unlock. open con mode={isolated,attached,modify} opcional adquiere lock."
+    description = "Escenas (superficie minima worker-first): open|create|save|list. open/save sin scene_path usan la escena del editor; list enumera las abiertas. Para mutar contenido usa run_script; para ver el arbol, inspect.",
+    read_only_hint = false,
+    destructive_hint = true,
+    open_world_hint = false
 )]
 async fn scene(
     action: String,
@@ -515,44 +573,16 @@ async fn scene(
     output_path: Option<String>,
     root_type: Option<String>,
     root_name: Option<String>,
-    // Planning/Orchestration args. mode válido: isolated|attached|modify.
-    mode: Option<String>,
-    // Mantenido en signatura para compat. Solo usado por planning (open acquire_lock).
-    #[allow(dead_code)]
-    agent_id: Option<String>,
-    save: Option<bool>,
-    // create instanciado: path explícito o pestaña activa del editor
     instance_scene: Option<String>,
     instance_current: Option<bool>,
-    // Plan como ARCHIVO JSON: el agente escribe el .json con sus tools de
-    // archivo y pasa el path. Evita los límites de serialización/schema de
-    // dicts anidados vía tool args. Acepta path absoluto o relativo al
-    // proyecto (res:// incluido). Sin plan_file, action="plan" devuelve un
-    // ejemplo canónico auto-documentado.
-    plan_file: Option<String>,
-    // Orchestrate preview sin ejecutar (devuelve los calls que ejecutaría).
-    dry_run: Option<bool>,
-    // engine filter para validate — "a"=solo estructura, "b"=solo visual, "all"=ambos
-    engine: Option<String>,
 ) -> Result<Value, ToolError> {
+    if !matches!(action.as_str(), "open" | "create" | "save" | "list") {
+        return Err(ToolError::invalid_params(format!(
+            "unknown scene action: {action} (open|create|save|list)"
+        )));
+    }
     let proj = resolve_project(project_path.as_deref()).await?;
     let registry = EditorRegistry::global();
-
-    // Fase 1 (2026-09-03): SINGLE SOURCE OF TRUTH.
-    // Bifurcación eliminada. Las actions de planning (plan|orchestrate|validate|
-    // commit|status|list) se procesan server-side con state cargado del plugin.
-    // El plugin es source-of-truth para: árbol, plan JSON, qa_report, lock.
-    match action.as_str() {
-        "plan" => return scene_plan_action(&proj, scene_path.as_deref(), plan_file.as_deref(), agent_id.as_deref()).await,
-        "orchestrate" => return scene_orchestrate_action(&proj, scene_path.as_deref(), agent_id.as_deref(), dry_run.unwrap_or(false)).await,
-        "validate" => return scene_validate_action(&proj, scene_path.as_deref(), agent_id.as_deref(), engine.as_deref()).await,
-        "commit" => return scene_commit_action(&proj, scene_path.as_deref(), agent_id.as_deref(), save.unwrap_or(true)).await,
-        "status" => return scene_status_action(&proj, scene_path.as_deref()).await,
-        "list" => return scene_list_action(&proj).await,
-        _ => {}
-    }
-
-    // Actions legacy: low-level (open, save, create, unload, get_*).
     let explicit_path = scene_path
         .clone()
         .map(|p| normalize_scene_path(&p))
@@ -571,7 +601,6 @@ async fn scene(
         ),
         ("root_type", root_type.map(Value::String)),
         ("root_name", root_name.map(Value::String)),
-        // create instanciado: nueva escena conteniendo otra como instancia ExtResource.
         (
             "instance_scene",
             instance_scene
@@ -580,19 +609,14 @@ async fn scene(
                 .map(Value::String),
         ),
         ("instance_current", instance_current.map(Value::Bool)),
-        // open del planning (Fase 1): mode/agent_id opcionales se forwardean al plugin
-        // para que acquire_lock pueda usarlos. Si no vienen, plugin usa defaults.
-        ("mode", mode.clone().map(Value::String)),
-        ("agent_id", agent_id.clone().map(Value::String)),
     ]);
-    // Contexto de escena: save/open sin scene_path usan el último conocido.
     let a = if action == "save" || action == "open" {
         apply_scene_context(&proj, a)
     } else {
         remember_scene_context(&proj, &explicit_path);
         a
     };
-    // Regla 1: Antes de destruir un árbol dirty → guardar.
+    // Regla 1: antes de destruir un arbol dirty -> guardar.
     if action == "open" {
         if let Some(p) = scene_path.as_deref() {
             let dirty = registry.dirty_scenes(&proj).await;
@@ -609,7 +633,12 @@ async fn scene(
             }
         }
     }
-    let result = forward(registry, &proj, &format!("scene/{action}"), a).await?;
+    let handler = if action == "list" {
+        "scene/get_open_scenes".to_string()
+    } else {
+        format!("scene/{action}")
+    };
+    let result = forward(registry, &proj, &handler, a).await?;
     match action.as_str() {
         "save" => {
             if let Some(p) = scene_path.as_deref() {
@@ -638,6 +667,7 @@ async fn scene(
 // ejecuta la lógica pure (coder, validator) y coordina forward al plugin.
 
 // scene/plan: lee plan_file, lo envía al plugin (state source-of-truth).
+#[allow(dead_code)]
 async fn scene_plan_action(
     proj: &str,
     scene_path: Option<&str>,
@@ -668,9 +698,7 @@ async fn scene_plan_action(
         ToolError::invalid_params(format!("no se pudo leer plan_file '{path}': {e}"))
     })?;
     let plan: ScenePlan = serde_json::from_str(&text).map_err(|e| {
-        ToolError::invalid_params(format!(
-            "plan_file '{path}' no es un ScenePlan válido: {e}"
-        ))
+        ToolError::invalid_params(format!("plan_file '{path}' no es un ScenePlan válido: {e}"))
     })?;
     let plan_scene_path = plan.scene_path.clone();
     let steps = plan.steps.len();
@@ -685,10 +713,16 @@ async fn scene_plan_action(
         }
     }
     // Forward al plugin: el plugin persiste el plan en su registry + disco.
-    let response = forward(registry, proj, "scene/plan", json!({
-        "scene_path": plan_scene_path,
-        "plan": serde_json::to_value(&plan)?,
-    })).await?;
+    let response = forward(
+        registry,
+        proj,
+        "scene/plan",
+        json!({
+            "scene_path": plan_scene_path,
+            "plan": serde_json::to_value(&plan)?,
+        }),
+    )
+    .await?;
     Ok(serde_json::json!({
         "ok": response.get("ok").and_then(Value::as_bool).unwrap_or(false),
         "warnings": response.get("warnings").cloned().unwrap_or(json!([])),
@@ -700,6 +734,7 @@ async fn scene_plan_action(
 }
 
 // scene/orchestrate: lee plan del plugin, ejecuta coder pure-logic, forwardea calls.
+#[allow(dead_code)]
 async fn scene_orchestrate_action(
     proj: &str,
     scene_path: Option<&str>,
@@ -710,24 +745,32 @@ async fn scene_orchestrate_action(
     // 1. Resolver scene_path: usar el explícito, o el del primer lock activo.
     let resolved_scene_path = resolve_planning_scene_path(proj, scene_path).await?;
     // 2. Forward: leer plan del plugin.
-    let plan_resp = forward(registry, proj, "scene/get_plan", json!({
-        "scene_path": resolved_scene_path,
-    })).await?;
+    let plan_resp = forward(
+        registry,
+        proj,
+        "scene/get_plan",
+        json!({
+            "scene_path": resolved_scene_path,
+        }),
+    )
+    .await?;
     let plan_json: serde_json::Value = plan_resp.get("plan").cloned().unwrap_or(json!({}));
     if plan_json.is_null() || plan_json.as_object().is_none_or(serde_json::Map::is_empty) {
         return Err(ToolError::invalid_params(format!(
             "no hay plan escrito para '{resolved_scene_path}' — llama scene(action=\"plan\", plan_file=\"...\") primero"
         )));
     }
-    let plan: ScenePlan = serde_json::from_value(plan_json).map_err(|e| {
-        ToolError::internal(format!("plan del plugin corrupto: {e}"))
-    })?;
+    let plan: ScenePlan = serde_json::from_value(plan_json)
+        .map_err(|e| ToolError::internal(format!("plan del plugin corrupto: {e}")))?;
     // 3. Cargar contexto (necesario para el coder).
     let context = load_scene_context_from_plugin(proj, &resolved_scene_path).await?;
     // 4. Coder pure-logic: traduce plan → calls.
     let calls = crate::scene_tool::coder::SceneCoder::plan_to_mcp_calls(&plan, &context);
     let executed_steps: Vec<String> = calls.iter().map(|c| c.description.clone()).collect();
-    let coords: Vec<Value> = calls.iter().map(|c| serde_json::to_value(&c.args).unwrap_or(Value::Null)).collect();
+    let coords: Vec<Value> = calls
+        .iter()
+        .map(|c| serde_json::to_value(&c.args).unwrap_or(Value::Null))
+        .collect();
     // 5. dry_run: devolver preview sin mutar.
     if dry_run {
         return Ok(json!({
@@ -748,19 +791,29 @@ async fn scene_orchestrate_action(
     let _ = agent_id; // (mantenido para signatura)
     for call in calls {
         // Extraer campos ANTES de forward (call.args se mueve).
-        let node_path: Option<String> = call.args.get("node_path")
+        let node_path: Option<String> = call
+            .args
+            .get("node_path")
             .and_then(|v| v.as_str())
             .map(String::from);
-        let parent_path: Option<String> = call.args.get("parent_path")
+        let parent_path: Option<String> = call
+            .args
+            .get("parent_path")
             .and_then(|v| v.as_str())
             .map(String::from);
-        let node_name: Option<String> = call.args.get("node_name")
+        let node_name: Option<String> = call
+            .args
+            .get("node_name")
             .and_then(|v| v.as_str())
             .map(String::from);
-        let action: Option<String> = call.args.get("action")
+        let action: Option<String> = call
+            .args
+            .get("action")
             .and_then(|v| v.as_str())
             .map(String::from);
-        let post_position: Option<Value> = call.args.get("properties")
+        let post_position: Option<Value> = call
+            .args
+            .get("properties")
             .and_then(|p| p.get("position"))
             .cloned();
 
@@ -791,17 +844,29 @@ async fn scene_orchestrate_action(
             continue;
         }
         // Para el resto de calls que afectan geometría, leer coords reales.
-        let lookup_path = node_path.clone()
-            .or_else(|| parent_path.as_ref().zip(node_name.as_ref()).map(|(p, n)| {
-                if p == "." { n.clone() } else { format!("{p}/{n}") }
-            }));
+        let lookup_path = node_path.clone().or_else(|| {
+            parent_path.as_ref().zip(node_name.as_ref()).map(|(p, n)| {
+                if p == "." {
+                    n.clone()
+                } else {
+                    format!("{p}/{n}")
+                }
+            })
+        });
         if let Some(path) = lookup_path {
             // get_info devuelve coords via node_query/get_info.
-            let info = forward(registry, proj, "node_query/get_info", json!({
-                "scene_path": resolved_scene_path,
-                "node_path": path,
-            })).await;
-            let coords = info.ok()
+            let info = forward(
+                registry,
+                proj,
+                "node_query/get_info",
+                json!({
+                    "scene_path": resolved_scene_path,
+                    "node_path": path,
+                }),
+            )
+            .await;
+            let coords = info
+                .ok()
                 .and_then(|v| v.get("coords").cloned())
                 .unwrap_or(json!(null));
             per_step_state.push(json!({
@@ -836,6 +901,7 @@ async fn scene_orchestrate_action(
 }
 
 // scene/validate: refresca contexto, ejecuta validator pure-logic, persiste QA report.
+#[allow(dead_code)]
 async fn scene_validate_action(
     proj: &str,
     scene_path: Option<&str>,
@@ -846,24 +912,34 @@ async fn scene_validate_action(
     let resolved_scene_path = resolve_planning_scene_path(proj, scene_path).await?;
     let engine_filter = engine.unwrap_or("all");
     // Cargar plan del plugin.
-    let plan_resp = forward(registry, proj, "scene/get_plan", json!({
-        "scene_path": resolved_scene_path,
-    })).await?;
+    let plan_resp = forward(
+        registry,
+        proj,
+        "scene/get_plan",
+        json!({
+            "scene_path": resolved_scene_path,
+        }),
+    )
+    .await?;
     let plan_json: serde_json::Value = plan_resp.get("plan").cloned().unwrap_or(json!({}));
     if plan_json.as_object().is_none_or(serde_json::Map::is_empty) {
         return Err(ToolError::invalid_params(format!(
             "no hay plan para '{resolved_scene_path}' — llama scene(action=\"plan\", ...) primero"
         )));
     }
-    let plan: ScenePlan = serde_json::from_value(plan_json).map_err(|e| {
-        ToolError::internal(format!("plan corrupto: {e}"))
-    })?;
+    let plan: ScenePlan = serde_json::from_value(plan_json)
+        .map_err(|e| ToolError::internal(format!("plan corrupto: {e}")))?;
     // Refrescar contexto desde el editor vivo (P0b).
     let context = load_scene_context_from_plugin(proj, &resolved_scene_path).await?;
     // Validator pure-logic.
     let mut qa_report = crate::scene_tool::validator::SceneValidator::validate_scene(
-        &plan, &context, &ValidatorClientAdapter { project_path: proj.to_string() }
-    ).await;
+        &plan,
+        &context,
+        &ValidatorClientAdapter {
+            project_path: proj.to_string(),
+        },
+    )
+    .await;
     // Engine filter (P-M7).
     if engine_filter == "a" {
         qa_report.engine_b = crate::scene_tool::schemas::EngineReport {
@@ -884,10 +960,13 @@ async fn scene_validate_action(
     }
     // Fase 5: validar GenericSteps contra schema del plugin.
     let tool_schemas = fetch_tool_schemas().await;
-    let generic_details = crate::scene_tool::validator::SceneValidator
-        ::validate_generic_steps(&plan, &tool_schemas);
+    let generic_details =
+        crate::scene_tool::validator::SceneValidator::validate_generic_steps(&plan, &tool_schemas);
     if !generic_details.is_empty() {
-        qa_report.engine_a.results.extend(generic_details.iter().cloned());
+        qa_report
+            .engine_a
+            .results
+            .extend(generic_details.iter().cloned());
         let any_fail = generic_details.iter().any(|d| !d.passed);
         if any_fail {
             qa_report.error_type = crate::scene_tool::schemas::ErrorType::Topology;
@@ -895,14 +974,23 @@ async fn scene_validate_action(
         }
     }
     // Persistir QA report en plugin (single source of truth).
-    let _ = forward(registry, proj, "scene/set_qa_report", json!({
-        "scene_path": resolved_scene_path,
-        "qa_report": serde_json::to_value(&qa_report)?,
-    })).await;
-    Ok(serde_json::to_value(&crate::scene_tool::schemas::SceneValidateResponse { qa_report })?)
+    let _ = forward(
+        registry,
+        proj,
+        "scene/set_qa_report",
+        json!({
+            "scene_path": resolved_scene_path,
+            "qa_report": serde_json::to_value(&qa_report)?,
+        }),
+    )
+    .await;
+    Ok(serde_json::to_value(
+        &crate::scene_tool::schemas::SceneValidateResponse { qa_report },
+    )?)
 }
 
 // scene/commit: forward al plugin (que guarda + libera lock en su registry).
+#[allow(dead_code)]
 async fn scene_commit_action(
     proj: &str,
     scene_path: Option<&str>,
@@ -913,20 +1001,36 @@ async fn scene_commit_action(
     let resolved_scene_path = resolve_planning_scene_path(proj, scene_path).await?;
     // F2: descartar cambios sin aviso = pérdida silenciosa.
     if !save {
-        let st_resp = forward(registry, proj, "scene/status", json!({
-            "scene_path": resolved_scene_path,
-        })).await?;
-        let dirty = st_resp.get("status").and_then(|s| s.get("dirty")).and_then(Value::as_bool).unwrap_or(false);
+        let st_resp = forward(
+            registry,
+            proj,
+            "scene/status",
+            json!({
+                "scene_path": resolved_scene_path,
+            }),
+        )
+        .await?;
+        let dirty = st_resp
+            .get("status")
+            .and_then(|s| s.get("dirty"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         if dirty {
             return Err(ToolError::invalid_params(
                 "la escena tiene cambios SIN guardar (dirty:true) — pasa save=true para persistirlos, o scene(action=\"open\") de nuevo para descartarlos conscientemente",
             ));
         }
     }
-    let response = forward(registry, proj, "scene/commit", json!({
-        "scene_path": resolved_scene_path,
-        "save": save,
-    })).await?;
+    let response = forward(
+        registry,
+        proj,
+        "scene/commit",
+        json!({
+            "scene_path": resolved_scene_path,
+            "save": save,
+        }),
+    )
+    .await?;
     // Limpiar dirty en el registry server-side si save OK.
     if save && response.get("ok").and_then(Value::as_bool).unwrap_or(false) {
         registry.clean_dirty(proj, &resolved_scene_path).await;
@@ -935,24 +1039,27 @@ async fn scene_commit_action(
 }
 
 // scene/status: forward al plugin (single source of truth).
-async fn scene_status_action(
-    proj: &str,
-    scene_path: Option<&str>,
-) -> Result<Value, ToolError> {
+#[allow(dead_code)]
+async fn scene_status_action(proj: &str, scene_path: Option<&str>) -> Result<Value, ToolError> {
     let registry = EditorRegistry::global();
     let Some(p) = scene_path else {
         // Sin scene_path → forward list (alias).
         return forward(registry, proj, "scene/list", json!({})).await;
     };
-    forward(registry, proj, "scene/status", json!({
-        "scene_path": p,
-    })).await
+    forward(
+        registry,
+        proj,
+        "scene/status",
+        json!({
+            "scene_path": p,
+        }),
+    )
+    .await
 }
 
 // scene/list: forward al plugin.
-async fn scene_list_action(
-    proj: &str,
-) -> Result<Value, ToolError> {
+#[allow(dead_code)]
+async fn scene_list_action(proj: &str) -> Result<Value, ToolError> {
     let registry = EditorRegistry::global();
     forward(registry, proj, "scene/list", json!({})).await
 }
@@ -968,7 +1075,11 @@ async fn resolve_planning_scene_path(
     }
     let registry = EditorRegistry::global();
     let list_resp = forward(registry, proj, "scene/list", json!({})).await?;
-    let scenes = list_resp.get("scenes").and_then(Value::as_array).cloned().unwrap_or_default();
+    let scenes = list_resp
+        .get("scenes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     let first = scenes.first()
         .and_then(|s| s.get("scene_path").and_then(Value::as_str))
         .ok_or_else(|| {
@@ -986,15 +1097,27 @@ async fn load_scene_context_from_plugin(
 ) -> Result<crate::scene_tool::schemas::SceneContext, ToolError> {
     let registry = EditorRegistry::global();
     // Forward scene/open primero (asegura pestaña activa).
-    let _ = forward(registry, proj, "scene/open", json!({
-        "scene_path": scene_path,
-    })).await;
+    let _ = forward(
+        registry,
+        proj,
+        "scene/open",
+        json!({
+            "scene_path": scene_path,
+        }),
+    )
+    .await;
     let root = forward(registry, proj, "scene/get_edited_scene_root", json!({})).await?;
-    let nodes_result = forward(registry, proj, "node/get_children", json!({
-        "node_path": ".",
-        "recursive": true,
-        "scene_path": scene_path,
-    })).await?;
+    let nodes_result = forward(
+        registry,
+        proj,
+        "node/get_children",
+        json!({
+            "node_path": ".",
+            "recursive": true,
+            "scene_path": scene_path,
+        }),
+    )
+    .await?;
     Ok(build_scene_context(scene_path, &root, &nodes_result))
 }
 
@@ -1032,8 +1155,13 @@ fn resolve_plan_file_path(proj: &str, file: &str) -> String {
 /// definida en el cuerpo de `scene`. Esta función sync queda como alias
 /// deprecated (no se invoca desde ningún path nuevo).
 #[allow(dead_code)]
-fn _resolve_planning_scene_deprecated(_scene_path: Option<&str>, _action: &str) -> Result<String, ToolError> {
-    Err(ToolError::invalid_params("deprecated — use resolve_planning_scene_path (async)"))
+fn _resolve_planning_scene_deprecated(
+    _scene_path: Option<&str>,
+    _action: &str,
+) -> Result<String, ToolError> {
+    Err(ToolError::invalid_params(
+        "deprecated — use resolve_planning_scene_path (async)",
+    ))
 }
 
 /// Adapter for validator client using forward()
@@ -1045,40 +1173,77 @@ struct ValidatorClientAdapter {
 impl crate::scene_tool::validator::SceneValidatorClient for ValidatorClientAdapter {
     async fn validate_scene(&self, scene_path: &str) -> Result<serde_json::Value, String> {
         let registry = EditorRegistry::global();
-        forward(registry, &self.project_path, "validate/scene", serde_json::json!({
-            "scene_path": scene_path,
-        })).await.map_err(|e| e.to_string())
+        forward(
+            registry,
+            &self.project_path,
+            "validate/scene",
+            serde_json::json!({
+                "scene_path": scene_path,
+            }),
+        )
+        .await
+        .map_err(|e| e.to_string())
     }
 
     async fn visual_summary(&self, scene_path: &str) -> Result<serde_json::Value, String> {
         let registry = EditorRegistry::global();
-        forward(registry, &self.project_path, "visual/scene_summary", serde_json::json!({
-            "scene_path": scene_path,
-        })).await.map_err(|e| e.to_string())
+        forward(
+            registry,
+            &self.project_path,
+            "visual/scene_summary",
+            serde_json::json!({
+                "scene_path": scene_path,
+            }),
+        )
+        .await
+        .map_err(|e| e.to_string())
     }
 
     async fn list_signals(&self, scene_path: &str) -> Result<serde_json::Value, String> {
         let registry = EditorRegistry::global();
-        forward(registry, &self.project_path, "signal/list", serde_json::json!({
-            "scene_path": scene_path,
-        })).await.map_err(|e| e.to_string())
+        forward(
+            registry,
+            &self.project_path,
+            "signal/list",
+            serde_json::json!({
+                "scene_path": scene_path,
+            }),
+        )
+        .await
+        .map_err(|e| e.to_string())
     }
 
     // P-M3: lectura real de propiedad vía node_query/get_prop.
-    async fn get_prop(&self, scene_path: &str, node_path: &str, property: &str) -> Result<serde_json::Value, String> {
+    async fn get_prop(
+        &self,
+        scene_path: &str,
+        node_path: &str,
+        property: &str,
+    ) -> Result<serde_json::Value, String> {
         let registry = EditorRegistry::global();
-        forward(registry, &self.project_path, "node_query/get_prop", serde_json::json!({
-            "scene_path": scene_path,
-            "node_path": node_path,
-            "property_name": property,
-        })).await.map_err(|e| e.to_string())
+        forward(
+            registry,
+            &self.project_path,
+            "node_query/get_prop",
+            serde_json::json!({
+                "scene_path": scene_path,
+                "node_path": node_path,
+                "property_name": property,
+            }),
+        )
+        .await
+        .map_err(|e| e.to_string())
     }
 }
 
 /// Build SceneContext from Godot query results
-fn build_scene_context(scene_path: &str, root: &serde_json::Value, nodes_result: &serde_json::Value) -> crate::scene_tool::schemas::SceneContext {
+fn build_scene_context(
+    scene_path: &str,
+    root: &serde_json::Value,
+    nodes_result: &serde_json::Value,
+) -> crate::scene_tool::schemas::SceneContext {
     let mut nodes = Vec::new();
-    
+
     // Parse nodes from node_query/get_children result
     if let Some(children) = nodes_result.get("children").and_then(|v| v.as_array()) {
         for child in children {
@@ -1087,7 +1252,7 @@ fn build_scene_context(scene_path: &str, root: &serde_json::Value, nodes_result:
             }
         }
     }
-    
+
     // Calculate bbox from nodes
     let mut bbox = crate::scene_tool::schemas::AABB::default();
     for node in &nodes {
@@ -1100,11 +1265,19 @@ fn build_scene_context(scene_path: &str, root: &serde_json::Value, nodes_result:
             bbox.size.z = bbox.size.z.max(pos.z);
         }
     }
-    
+
     crate::scene_tool::schemas::SceneContext {
         scene_path: scene_path.to_string(),
-        root_name: root.get("name").and_then(|v| v.as_str()).unwrap_or("Main").to_string(),
-        root_type: root.get("type").and_then(|v| v.as_str()).unwrap_or("Node3D").to_string(),
+        root_name: root
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Main")
+            .to_string(),
+        root_type: root
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Node3D")
+            .to_string(),
         workplane: crate::scene_tool::schemas::Workplane::XZ,
         workplane_offset: crate::scene_tool::schemas::Vector3::default(),
         bbox,
@@ -1122,7 +1295,10 @@ fn parse_node_info(value: &serde_json::Value) -> Option<crate::scene_tool::schem
         path: value.get("path").and_then(|v| v.as_str())?.to_string(),
         name: value.get("name").and_then(|v| v.as_str())?.to_string(),
         node_type: value.get("type").and_then(|v| v.as_str())?.to_string(),
-        parent: value.get("parent").and_then(|v| v.as_str()).map(std::string::ToString::to_string),
+        parent: value
+            .get("parent")
+            .and_then(|v| v.as_str())
+            .map(std::string::ToString::to_string),
         position: value.get("position").and_then(|v| {
             Some(crate::scene_tool::schemas::Vector3 {
                 x: v.get("x").and_then(serde_json::Value::as_f64)? as f32,
@@ -1130,358 +1306,25 @@ fn parse_node_info(value: &serde_json::Value) -> Option<crate::scene_tool::schem
                 z: v.get("z").and_then(serde_json::Value::as_f64)? as f32,
             })
         }),
-        script_path: value.get("script_path").and_then(|v| v.as_str()).map(std::string::ToString::to_string),
-        children: value.get("children").and_then(|v| v.as_array()).map(|arr| {
-            arr.iter().filter_map(|c| c.get("path").and_then(|p| p.as_str()).map(std::string::ToString::to_string)).collect()
-        }).unwrap_or_default(),
+        script_path: value
+            .get("script_path")
+            .and_then(|v| v.as_str())
+            .map(std::string::ToString::to_string),
+        children: value
+            .get("children")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|c| {
+                        c.get("path")
+                            .and_then(|p| p.as_str())
+                            .map(std::string::ToString::to_string)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
         ..Default::default()
     })
-}
-
-// ============================================================
-// NODE
-// ============================================================
-// NODE
-// ============================================================
-
-#[tool(
-    description = "Nodos: mutaciones estructurales. add|instantiate|remove|duplicate|rename. template usa el registry transversal en vez de instance_path. move/set_owner/reorder archivados (§0.12 W4) — usar scene_script. Lecturas → node_query, props → node_props."
-)]
-#[allow(clippy::too_many_arguments)]
-async fn node(
-    action: String,
-    project_path: Option<String>,
-    scene_path: Option<String>,
-    node_path: Option<String>,
-    node_type: Option<String>,
-    node_name: Option<String>,
-    instance_path: Option<String>,
-    properties: Option<GodotDict>,
-    new_name: Option<String>,
-    parent_path: Option<String>,
-    template: Option<String>,
-    script: Option<String>,
-) -> Result<Value, ToolError> {
-    let proj = resolve_project(project_path.as_deref()).await?;
-    let registry = EditorRegistry::global();
-    let scene_path = scene_path
-        .as_deref()
-        .map(normalize_scene_path)
-        .unwrap_or_default();
-    let a = apply_scene_context(
-        &proj,
-        args(&[
-            (
-                "scene_path",
-                (!scene_path.is_empty()).then(|| Value::String(scene_path.clone())),
-            ),
-            ("node_path", node_path.map(Value::String)),
-            ("node_type", node_type.map(Value::String)),
-            ("node_name", node_name.map(Value::String)),
-            ("instance_path", instance_path.map(Value::String)),
-            ("properties", properties.map(Into::into)),
-            ("new_name", new_name.map(Value::String)),
-            ("parent_path", parent_path.map(Value::String)),
-            ("template", template.map(Value::String)),
-            ("script", script.map(Value::String)),
-        ]),
-    );
-    forward_mutating(registry, &proj, &format!("node/{action}"), a, &scene_path).await
-}
-
-#[tool(
-    description = "Nodos: lecturas sin mutación. get_info|get_children|get_prop|find|class_info|props_diff. find acepta query (texto) o by=tipo. class_info = API real de una clase vía ClassDB (métodos/props/señales/enums; filter=substring; úsalo ANTES de llamar APIs que no conoces). props_diff = props del nodo que difieren del default de su clase."
-)]
-#[allow(clippy::too_many_arguments)]
-async fn node_query(
-    action: String,
-    project_path: Option<String>,
-    scene_path: Option<String>,
-    node_path: Option<String>,
-    property_name: Option<String>,
-    recursive: Option<bool>,
-    query: Option<String>,
-    class_name: Option<String>,
-    filter: Option<String>,
-    include_inherited: Option<bool>,
-) -> Result<Value, ToolError> {
-    let proj = resolve_project(project_path.as_deref()).await?;
-    let registry = EditorRegistry::global();
-    let scene_path = scene_path
-        .as_deref()
-        .map(normalize_scene_path)
-        .unwrap_or_default();
-    let a = apply_scene_context(
-        &proj,
-        args(&[
-            (
-                "scene_path",
-                (!scene_path.is_empty()).then(|| Value::String(scene_path.clone())),
-            ),
-            ("node_path", node_path.map(Value::String)),
-            ("property_name", property_name.map(Value::String)),
-            ("recursive", recursive.map(|v| json!(v))),
-            ("query", query.map(Value::String)),
-            ("class_name", class_name.map(Value::String)),
-            ("filter", filter.map(Value::String)),
-            ("include_inherited", include_inherited.map(Value::Bool)),
-        ]),
-    );
-    forward(registry, &proj, &format!("node/{action}"), a).await
-}
-
-#[tool(
-    description = "Nodos: propiedades. set_prop|set_props|array_append|array_remove. Recursos por PATH (res://) para ext_resource; dict inline emite warning."
-)]
-#[allow(clippy::too_many_arguments)]
-async fn node_props(
-    action: String,
-    project_path: Option<String>,
-    scene_path: Option<String>,
-    node_path: Option<String>,
-    property_name: Option<String>,
-    value: Option<GodotVariant>,
-    properties: Option<GodotDict>,
-    index: Option<i64>,
-) -> Result<Value, ToolError> {
-    let proj = resolve_project(project_path.as_deref()).await?;
-    let registry = EditorRegistry::global();
-    let scene_path = scene_path
-        .as_deref()
-        .map(normalize_scene_path)
-        .unwrap_or_default();
-    let a = apply_scene_context(
-        &proj,
-        args(&[
-            (
-                "scene_path",
-                (!scene_path.is_empty()).then(|| Value::String(scene_path.clone())),
-            ),
-            ("node_path", node_path.map(Value::String)),
-            ("property_name", property_name.map(Value::String)),
-            ("value", value.map(Into::into)),
-            ("properties", properties.map(Into::into)),
-            ("index", index.map(|i| json!(i))),
-        ]),
-    );
-    let mutating = matches!(
-        action.as_str(),
-        "set_prop" | "set_props" | "array_append" | "array_remove"
-    );
-    if mutating {
-        forward_mutating(registry, &proj, &format!("node/{action}"), a, &scene_path).await
-    } else {
-        forward(registry, &proj, &format!("node/{action}"), a).await
-    }
-}
-
-// ============================================================
-// UI (Fase UI-2) — tool `ui` modular para UI 2D sobre viewports.
-// El sistema de templates es transversal (template_registry.gd); esta tool
-// delega en él. theme se añade AL FINAL de UI-2 (tras validar las otras 5).
-// ============================================================
-
-#[tool(
-    description = "UI 2D: create|canvas_layer|templates|get_info. create: Control desde template o desde cero. canvas_layer: CanvasLayer para HUD. templates: lista con params del registry transversal."
-)]
-#[allow(clippy::too_many_arguments)]
-async fn ui(
-    action: String,
-    project_path: Option<String>,
-    scene_path: Option<String>,
-    node_path: Option<String>,
-    node_type: Option<String>,
-    node_name: Option<String>,
-    template: Option<String>,
-    properties: Option<GodotDict>,
-    parent_path: Option<String>,
-    layer: Option<i64>,
-    follow_viewport: Option<bool>,
-) -> Result<Value, ToolError> {
-    let proj = resolve_project(project_path.as_deref()).await?;
-    let registry = EditorRegistry::global();
-    let scene_path = scene_path
-        .as_deref()
-        .map(normalize_scene_path)
-        .unwrap_or_default();
-    let a = apply_scene_context(
-        &proj,
-        args(&[
-            (
-                "scene_path",
-                (!scene_path.is_empty()).then(|| Value::String(scene_path.clone())),
-            ),
-            ("node_path", node_path.map(Value::String)),
-            ("node_type", node_type.map(Value::String)),
-            ("node_name", node_name.map(Value::String)),
-            ("template", template.map(Value::String)),
-            ("properties", properties.map(Into::into)),
-            ("parent_path", parent_path.map(Value::String)),
-            ("layer", layer.map(|i| json!(i))),
-            ("follow_viewport", follow_viewport.map(|v| json!(v))),
-        ]),
-    );
-    let mutating = matches!(
-        action.as_str(),
-        "create" | "canvas_layer"
-    );
-    if mutating {
-        forward_mutating(registry, &proj, &format!("ui/{action}"), a, &scene_path).await
-    } else {
-        forward(registry, &proj, &format!("ui/{action}"), a).await
-    }
-}
-
-// ============================================================
-// RESOURCE
-// ============================================================
-
-#[tool(
-    description = "Recursos .tres y scripts .gd: create|read|update|delete|list|create_script|read_script|edit_script. Defaults en el plugin para todos los args salvo action."
-)]
-#[allow(clippy::too_many_arguments)]
-async fn resource(
-    action: String,
-    project_path: Option<String>,
-    resource_path: Option<String>,
-    resource_type: Option<String>,
-    properties: Option<GodotDict>,
-    directory: Option<String>,
-    extension: Option<String>,
-    recursive: Option<bool>,
-    script_path: Option<String>,
-    content: Option<String>,
-    append: Option<bool>,
-    template: Option<String>,
-) -> Result<Value, ToolError> {
-    let proj = resolve_project(project_path.as_deref()).await?;
-    let registry = EditorRegistry::global();
-    let a = args(&[
-        ("resource_path", resource_path.map(Value::String)),
-        ("resource_type", resource_type.map(Value::String)),
-        ("properties", properties.map(Into::into)),
-        ("directory", directory.map(Value::String)),
-        ("extension", extension.map(Value::String)),
-        ("recursive", recursive.map(|v| json!(v))),
-        ("script_path", script_path.map(Value::String)),
-        ("content", content.map(Value::String)),
-        ("append", append.map(|v| json!(v))),
-        ("template", template.map(Value::String)),
-    ]);
-    forward(registry, &proj, &format!("resource/{action}"), a).await
-}
-
-// ============================================================
-// PROJECT
-// ============================================================
-
-#[tool(
-    description = "Config proyecto: create|setup_plugin|setting(op=get/set/list/delete/set_multi)|autoload|remove_autoload|input_map(type=add/get/list/add_event/set_events/remove_event/set_deadzone/set_event/remove)|shader_global"
-)]
-#[allow(clippy::too_many_arguments)]
-async fn project(
-    action: String,
-    project_path: Option<String>,
-    op: Option<String>,
-    setting_name: Option<String>,
-    value: Option<GodotVariant>,
-    values: Option<GodotDict>,
-    prefix: Option<String>,
-    autoload_name: Option<String>,
-    script_path: Option<String>,
-    global_name: Option<String>,
-    r#type: Option<String>,
-    action_name: Option<String>,
-    event: Option<GodotVariant>,
-    events: Option<GodotVariant>,
-    deadzone: Option<f64>,
-    index: Option<i64>,
-    project_name: Option<String>,
-    main_scene: Option<String>,
-    root_type: Option<String>,
-    root_name: Option<String>,
-    viewport_width: Option<i64>,
-    viewport_height: Option<i64>,
-    stretch_mode: Option<String>,
-) -> Result<Value, ToolError> {
-    // `create` y `setup_plugin` NO requieren editor conectado: escriben en
-    // disco directamente (migraciÃ³n v3: project("create") hacÃ­a lo mismo).
-    if action == "create" {
-        return create_project(
-            project_path.as_deref(),
-            project_name.as_deref(),
-            r#type.as_deref(),
-            main_scene.as_deref(),
-            root_type.as_deref(),
-            root_name.as_deref(),
-            viewport_width.unwrap_or(1280),
-            viewport_height.unwrap_or(720),
-            stretch_mode.as_deref(),
-        );
-    }
-    if action == "setup_plugin" {
-        return setup_plugin(project_path.as_deref());
-    }
-
-    let proj = resolve_project(project_path.as_deref()).await?;
-    let registry = EditorRegistry::global();
-    let a = args(&[
-        ("op", op.map(Value::String)),
-        ("setting_name", setting_name.map(Value::String)),
-        ("value", value.map(Into::into)),
-        ("values", values.map(Into::into)),
-        ("prefix", prefix.map(Value::String)),
-        ("autoload_name", autoload_name.map(Value::String)),
-        ("script_path", script_path.map(Value::String)),
-        ("global_name", global_name.map(Value::String)),
-        ("type", r#type.map(Value::String)),
-        ("action_name", action_name.map(Value::String)),
-        ("event", event.map(Into::into)),
-        ("events", events.map(Into::into)),
-        ("deadzone", deadzone.map(|d| json!(d))),
-        ("index", index.map(|i| json!(i))),
-    ]);
-    forward(registry, &proj, &format!("project/{action}"), a).await
-}
-
-/// Instala el plugin v4 en un proyecto (sin editor): copia addons/heren/ +
-/// normaliza [editor_plugins]. El agente la llama para preparar un proyecto.
-fn setup_plugin(project_path: Option<&str>) -> Result<Value, ToolError> {
-    let proj = match project_path {
-        Some(p) if !p.trim().is_empty() => normalize_project_path(p),
-        _ => {
-            return Err(ToolError::invalid_params(
-                "project_path required â€” proyecto donde instalar el plugin",
-            ));
-        }
-    };
-    if !std::path::Path::new(&proj).join("project.godot").exists() {
-        return Err(ToolError::invalid_params(format!(
-            "not a Godot project (no project.godot): {proj} â€” usa project/create primero"
-        )));
-    }
-    let (installed, install_msg) = crate::launcher::ensure_plugin_installed(&proj);
-    // Ok(true)=normalizado, Ok(false)=ya correcto (Ã©xito), Err=fallo real.
-    let enabled = match crate::launcher::enable_plugin_in_project(&proj) {
-        Ok(v) => v,
-        Err(e) => {
-            return Err(ToolError::internal(format!(
-                "enable_plugin_in_project failed: {e}"
-            )));
-        }
-    };
-    Ok(json!({
-        "ok": true,
-        "project_path": proj,
-        "installed": installed,
-        "install_msg": install_msg,
-        "enabled": enabled,
-        "guidelines": "res://addons/heren/ai/guidelines.md",
-        "message": format!(
-            "plugin: {install_msg}; [editor_plugins]: {}; guía para agentes en res://addons/heren/ai/guidelines.md",
-            if enabled { "normalizado/habilitado" } else { "ya correcto" }
-        ),
-    }))
 }
 
 /// Crea un proyecto Godot completo en `project_path` (sin editor) y genera
@@ -1489,330 +1332,16 @@ fn setup_plugin(project_path: Option<&str>) -> Result<Value, ToolError> {
 /// root conectado a `run/main_scene`. Paridad con `project("create")` v3 +
 /// configurabilidad profunda para el agente.
 #[allow(clippy::too_many_arguments)]
-fn create_project(
-    project_path: Option<&str>,
-    project_name: Option<&str>,
-    renderer: Option<&str>,
-    main_scene: Option<&str>,
-    root_type: Option<&str>,
-    root_name: Option<&str>,
-    viewport_width: i64,
-    viewport_height: i64,
-    stretch_mode: Option<&str>,
-) -> Result<Value, ToolError> {
-    let proj = match project_path {
-        Some(p) if !p.trim().is_empty() => normalize_project_path(p),
-        _ => {
-            return Err(ToolError::invalid_params(
-                "project_path required â€” dÃ³nde crear el proyecto",
-            ));
-        }
-    };
-    let dir = std::path::Path::new(&proj);
-    let pg = dir.join("project.godot");
-    if pg.exists() {
-        return Ok(json!({
-            "ok": true,
-            "project_path": proj,
-            "daemon_setup": "skipped",
-            "message": "project.godot ya existe â€” plugin instalado por session/open",
-        }));
-    }
-    let _ = std::fs::create_dir_all(dir);
-
-    let name = project_name.unwrap_or("Heren Project");
-    let renderer = renderer.unwrap_or("forward_plus");
-    let scene = main_scene.unwrap_or("res://main.tscn");
-    let root_type = root_type.unwrap_or("Node2D");
-    let root_name = root_name.unwrap_or("Main");
-    let stretch = stretch_mode.unwrap_or("2d");
-    let viewport_width = viewport_width.clamp(320, 7680);
-    let viewport_height = viewport_height.clamp(180, 4320);
-
-    // project.godot â€” config completa.
-    let body = format!(
-        "; Engine configuration file.\n\
-         ; Godot version: 4.7.1\n\
-         ; Format: 2\n\
-         \n\
-         [application]\n\
-         config/name=\"{name}\"\n\
-         config/features=PackedStringArray(\"4.7\")\n\
-         run/main_scene=\"{scene}\"\n\
-         \n\
-         [display]\n\
-         window/size/viewport_width={viewport_width}\n\
-         window/size/viewport_height={viewport_height}\n\
-         window/stretch/mode=\"{stretch}\"\n\
-         window/stretch/aspect=\"ignore\"\n\
-         \n\
-         [rendering]\n\
-         renderer/rendering_method=\"{renderer}\"\n"
-    );
-
-    // Escena main â€” generada y conectada al proyecto.
-    let scene_path = scene.trim_start_matches("res://");
-    let scene_file = dir.join(scene_path);
-    if let Some(parent) = scene_file.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let tscn = format!("[gd_scene format=3]\n\n[node name=\"{root_name}\" type=\"{root_type}\"]\n");
-    let scene_created = std::fs::write(&scene_file, tscn).is_ok();
-
-    match std::fs::write(&pg, body) {
-        Ok(()) => Ok(json!({
-            "ok": true,
-            "project_path": proj,
-            "daemon_setup": "success",
-            "project_name": name,
-            "renderer": renderer,
-            "main_scene": scene,
-            "root_type": root_type,
-            "root_name": root_name,
-            "main_scene_created": scene_created,
-            "message": "proyecto creado con escena main â€” usa project/setup_plugin o session/open para instalar el plugin",
-        })),
-        Err(e) => Err(ToolError::internal(format!(
-            "create project.godot failed: {e}"
-        ))),
-    }
-}
-
-// ============================================================
-// SHADER
-// ============================================================
-
-#[tool(
-    description = "Shaders: create|edit|get|inspect|validate. Defaults en el plugin para todos los args. material/uniform/apply archivados (§0.12 W4) — usar scene_script."
-)]
-#[allow(clippy::too_many_arguments)]
-async fn shader(
-    action: String,
-    project_path: Option<String>,
-    scene_path: Option<String>,
-    shader_path: Option<String>,
-    shader_type: Option<String>,
-    code: Option<String>,
-    append: Option<bool>,
-) -> Result<Value, ToolError> {
-    let proj = resolve_project(project_path.as_deref()).await?;
-    let registry = EditorRegistry::global();
-    let scene_path = scene_path
-        .as_deref()
-        .map(normalize_scene_path)
-        .unwrap_or_default();
-    let a = apply_scene_context(
-        &proj,
-        args(&[
-            (
-                "scene_path",
-                (!scene_path.is_empty()).then(|| Value::String(scene_path.clone())),
-            ),
-            ("shader_path", shader_path.map(Value::String)),
-            ("shader_type", shader_type.map(Value::String)),
-            ("code", code.map(Value::String)),
-            ("append", append.map(|v| json!(v))),
-        ]),
-    );
-    // Shader: las acciones que ESCRIBEN (create/edit) marcan dirty;
-    // las de lectura (get/inspect/validate) no.
-    let mutating = matches!(action.as_str(), "create" | "edit");
-    if mutating {
-        forward_mutating(registry, &proj, &format!("shader/{action}"), a, &scene_path).await
-    } else {
-        forward(registry, &proj, &format!("shader/{action}"), a).await
-    }
-}
-
-// ============================================================
-// ANIMATION
-// ============================================================
-
-#[tool(
-    description = "Animaciones: create_player|create|add_track|add_key|state_machine|play|stop|seek|speed|get_*|remove_*|update_*|one_shot|tween|record|from_path|loop_pose|preview|curve|duplicate|delete|rename|reverse. Defaults en el plugin. tree_*/capture_pose/blend_pose/retarget archivados (§0.12 W4) — usar scene_script."
-)]
-#[allow(clippy::too_many_arguments)]
-async fn animation(
-    action: String,
-    project_path: Option<String>,
-    scene_path: Option<String>,
-    parent_path: Option<String>,
-    player_name: Option<String>,
-    player_path: Option<String>,
-    anim_name: Option<String>,
-    length: Option<f64>,
-    loop_anim: Option<bool>,
-    track_type: Option<String>,
-    node_path: Option<String>,
-    property: Option<String>,
-    track_idx: Option<i64>,
-    time: Option<f64>,
-    value: Option<GodotVariant>,
-    transition: Option<f64>,
-    states: Option<GodotVariant>,
-    transitions: Option<GodotVariant>,
-    custom_blend: Option<f64>,
-    speed: Option<f64>,
-    graph_type: Option<String>,
-    points: Option<GodotDict>,
-    key_idx: Option<i64>,
-    loop_mode: Option<String>,
-    tracks: Option<GodotDict>,
-    duration: Option<f64>,
-    to: Option<GodotDict>,
-    from: Option<GodotDict>,
-    easing: Option<String>,
-    fps: Option<f64>,
-    path_path: Option<String>,
-    amplitude: Option<f64>,
-    frequency: Option<f64>,
-    axis: Option<String>,
-    new_name: Option<String>,
-    library: Option<String>,
-    start: Option<bool>,
-    active: Option<bool>,
-) -> Result<Value, ToolError> {
-    let proj = resolve_project(project_path.as_deref()).await?;
-    let registry = EditorRegistry::global();
-    let scene_path = scene_path
-        .as_deref()
-        .map(normalize_scene_path)
-        .unwrap_or_default();
-    let a = apply_scene_context(
-        &proj,
-        args(&[
-            (
-                "scene_path",
-                (!scene_path.is_empty()).then(|| Value::String(scene_path.clone())),
-            ),
-            ("parent_path", parent_path.map(Value::String)),
-            ("player_name", player_name.map(Value::String)),
-            ("player_path", player_path.map(Value::String)),
-            ("anim_name", anim_name.map(Value::String)),
-            ("length", length.map(|v| json!(v))),
-            ("loop", loop_anim.map(|v| json!(v))),
-            ("track_type", track_type.map(Value::String)),
-            ("node_path", node_path.map(Value::String)),
-            ("property", property.map(Value::String)),
-            ("track_idx", track_idx.map(|v| json!(v))),
-            ("time", time.map(|v| json!(v))),
-            ("value", value.map(Into::into)),
-            ("transition", transition.map(|v| json!(v))),
-            ("states", states.map(Into::into)),
-            ("transitions", transitions.map(Into::into)),
-            ("custom_blend", custom_blend.map(|v| json!(v))),
-            ("speed", speed.map(|v| json!(v))),
-            ("graph_type", graph_type.map(Value::String)),
-            ("points", points.map(Into::into)),
-            ("key_idx", key_idx.map(|v| json!(v))),
-            ("loop_mode", loop_mode.map(Value::String)),
-            ("tracks", tracks.map(Into::into)),
-            ("duration", duration.map(|v| json!(v))),
-            ("to", to.map(Into::into)),
-            ("from", from.map(Into::into)),
-            ("easing", easing.map(Value::String)),
-            ("fps", fps.map(|v| json!(v))),
-            ("path_path", path_path.map(Value::String)),
-            ("amplitude", amplitude.map(|v| json!(v))),
-            ("frequency", frequency.map(|v| json!(v))),
-            ("axis", axis.map(Value::String)),
-            ("new_name", new_name.map(Value::String)),
-            ("library", library.map(Value::String)),
-            ("start", start.map(|v| json!(v))),
-            ("active", active.map(|v| json!(v))),
-        ]),
-    );
-    // Animación: las acciones de ESCRITURA marcan dirty (persistencia
-    // 2026-08-07); las de lectura (get_*/preview) no mutan el árbol.
-    let mutating = matches!(
-        action.as_str(),
-        "create_player"
-            | "create"
-            | "add_track"
-            | "add_key"
-            | "state_machine"
-            | "remove_track"
-            | "remove_key"
-            | "update_key"
-            | "update_props"
-            | "one_shot"
-            | "record"
-            | "from_path"
-            | "loop_pose"
-            | "duplicate"
-            | "delete"
-            | "rename"
-            | "reverse"
-            | "tween"
-    );
-    if mutating {
-        forward_mutating(
-            registry,
-            &proj,
-            &format!("animation/{action}"),
-            a,
-            &scene_path,
-        )
-        .await
-    } else {
-        forward(registry, &proj, &format!("animation/{action}"), a).await
-    }
-}
-
-// ============================================================
-// DEBUG
-// ============================================================
-
-#[tool(
-    description = "Depuración: summary|breakpoint|control|stack|vars|profiler|run_scene|output. summary = snapshot completo (editor+plugin+game+errors+breakpoints+profiler+console). output = log del juego + errores del editor (filter=error|all). run_scene op=play|stop."
-)]
-#[allow(clippy::too_many_arguments)]
-async fn debug(
-    action: String,
-    project_path: Option<String>,
-    scene_path: Option<String>,
-    op: Option<String>,
-    path: Option<String>,
-    line: Option<i64>,
-    enabled: Option<bool>,
-    frame: Option<i64>,
-    profiler: Option<String>,
-    max_functions: Option<i64>,
-    include_native: Option<bool>,
-    limit: Option<i64>,
-    filter: Option<String>,
-    console_limit: Option<i64>,
-) -> Result<Value, ToolError> {
-    let proj = resolve_project(project_path.as_deref()).await?;
-    let registry = EditorRegistry::global();
-    let a = args(&[
-        (
-            "scene_path",
-            scene_path
-                .as_deref()
-                .map(normalize_scene_path)
-                .map(Value::String),
-        ),
-        ("op", op.map(Value::String)),
-        ("path", path.map(Value::String)),
-        ("line", line.map(|v| json!(v))),
-        ("enabled", enabled.map(|v| json!(v))),
-        ("frame", frame.map(|v| json!(v))),
-        ("profiler", profiler.map(Value::String)),
-        ("max_functions", max_functions.map(|v| json!(v))),
-        ("include_native", include_native.map(|v| json!(v))),
-        ("limit", limit.map(|v| json!(v))),
-        ("filter", filter.map(Value::String)),
-        ("console_limit", console_limit.map(|v| json!(v))),
-    ]);
-    forward(registry, &proj, &format!("debug/{action}"), a).await
-}
-
 // ============================================================
 // VALIDATE
 // ============================================================
-
-#[tool(    description = "Validación: scene|script|scripts|node|resource. scripts = bulk con el compilador del editor (reload) sobre todos los .gd del proyecto; mensajes en debug/output")]
+#[tool(
+    description = "Validación: scene|script|scripts|node|resource. scripts = bulk con el compilador del editor (reload) sobre todos los .gd del proyecto; mensajes en debug/output. tests = corre la suite headless (framework auto|gut|gdunit|script; dir = carpeta de tests) y devuelve conteos parseados del reporte (trampa exit-0 detectada). export = build headless de un preset (preset/output_path opcionales; error accionable si faltan templates)",
+    read_only_hint = true,
+    destructive_hint = false,
+    idempotent_hint = true,
+    open_world_hint = false
+)]
 async fn validate(
     action: String,
     project_path: Option<String>,
@@ -1821,9 +1350,41 @@ async fn validate(
     node_path: Option<String>,
     resource_path: Option<String>,
     dir: Option<String>,
+    framework: Option<String>,
+    preset: Option<String>,
+    output_path: Option<String>,
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref()).await?;
     let registry = EditorRegistry::global();
+    if action == "export" {
+        let preset_c = preset.clone();
+        let out_c = output_path.clone();
+        let proj_owned = proj.clone();
+        let run = tokio::task::spawn_blocking(move || {
+            crate::launcher::run_export(&proj_owned, None, preset_c.as_deref(), out_c.as_deref())
+        })
+        .await
+        .map_err(|e| ToolError::internal(format!("task join: {e}")))?;
+        return Ok(serde_json::to_value(run).map_err(|e| ToolError::internal(e.to_string()))?);
+    }
+    if action == "tests" {
+        let fw = framework.clone();
+        let td = dir.clone();
+        let sp = script_path.clone();
+        let proj_owned = proj.clone();
+        let run = tokio::task::spawn_blocking(move || {
+            crate::launcher::run_project_tests(
+                &proj_owned,
+                None,
+                fw.as_deref(),
+                td.as_deref(),
+                sp.as_deref(),
+            )
+        })
+        .await
+        .map_err(|e| ToolError::internal(format!("task join: {e}")))?;
+        return Ok(serde_json::to_value(run).map_err(|e| ToolError::internal(e.to_string()))?);
+    }
     let a = args(&[
         (
             "scene_path",
@@ -1841,137 +1402,29 @@ async fn validate(
 }
 
 // ============================================================
-// SIGNAL
+// INSPECT + RUN_SCRIPT (superficie mínima worker-first, rediseño V2)
 // ============================================================
-
-#[tool(description = "Señales: connect|disconnect|list. set_script archivado (§0.12 W4) — usa node/set_script.")]
-#[allow(clippy::too_many_arguments)]
-async fn signal(
-    action: String,
-    project_path: Option<String>,
-    scene_path: Option<String>,
-    from_node: Option<String>,
-    to_node: Option<String>,
-    signal_name: Option<String>,
-    method: Option<String>,
-) -> Result<Value, ToolError> {
-    let proj = resolve_project(project_path.as_deref()).await?;
-    let registry = EditorRegistry::global();
-    let scene_path = scene_path
-        .as_deref()
-        .map(normalize_scene_path)
-        .unwrap_or_default();
-    let a = apply_scene_context(
-        &proj,
-        args(&[
-            (
-                "scene_path",
-                (!scene_path.is_empty()).then(|| Value::String(scene_path.clone())),
-            ),
-            ("from_node", from_node.map(Value::String)),
-            ("to_node", to_node.map(Value::String)),
-            ("signal_name", signal_name.map(Value::String)),
-            ("method", method.map(Value::String)),
-        ]),
-    );
-    // Señales: connect/disconnect mutan el árbol (dirty); list no.
-    let mutating = matches!(action.as_str(), "connect" | "disconnect");
-    if mutating {
-        forward_mutating(registry, &proj, &format!("signal/{action}"), a, &scene_path).await
-    } else {
-        forward(registry, &proj, &format!("signal/{action}"), a).await
-    }
-}
-
-// `orchestrate` (tool plana para batch genérico) se quitó del schema público
-// (AGENTS.md §0.8). Para batch de ops usa el flujo planning: scene/open +
-// scene/plan + scene/orchestrate (steps tipados o GenericStep verbatim).
-
-// ============================================================
-// VISUAL — UNA tool, 4 acciones (Fase A+B+D de §0.11; visual_image ELIMINADO)
-// Centralizada: coords|summary|ascii|spatial. Reemplaza captura de imagen
-// (json puro, sin GPU off-screen, sin 800 tok por PNG).
-// ============================================================
+// Núcleo del rediseño 2026-12-10: dos primitivas con schema pequeño y
+// nombre auto-evidente, pensadas para Code Mode (descubiertas vía
+// search({namespace:"heren"})). Reusan los handlers scene_script/* del
+// plugin GDScript sin tocarlos. La poda de las tools dedicadas llega en
+// la fase siguiente (requiere bump de versión mayor).
 
 #[tool(
-    description = "Visión textual pura (sin imagen): coords|summary|ascii|spatial. Barata, usarla primero. spatial: overlaps|distance|neighbors|layout|bounds. summary: recursivo con warnings (z_fighting, missing_material/texture/shape). args: scene_path, max_depth (default 10), y según mode: node_path, from, to, of, radius, padding."
+    description = "Vista READ-ONLY de una escena sin ejecutar código: árbol recursivo + coords (tier 1 por defecto) y agregados (huesos de skeletons, animaciones, materiales, luces, audio, cámaras). Usar ANTES de escribir un worker. PackedScene instanciadas opacas salvo expand_scene. No muta nada. target=runtime inspecciona el juego en vivo (sin scene_path).",
+    read_only_hint = true,
+    destructive_hint = false,
+    idempotent_hint = true,
+    open_world_hint = false
 )]
 #[allow(clippy::too_many_arguments)]
-async fn visual(
-    action: String,
+async fn inspect(
     project_path: Option<String>,
     scene_path: Option<String>,
-    max_depth: Option<i64>,
-    mode: Option<String>,
-    node_path: Option<String>,
-    from: Option<String>,
-    to: Option<String>,
-    of: Option<String>,
-    radius: Option<f64>,
-    padding: Option<f64>,
-    // Fase C (2026-09-04): tier de coords. Default 1 (mapa visual barato).
-    // tier=3 → añade bloque `dynamic` por nodo (resumen: animation, animation_tree
-    // con anim_player snapshot, skeleton_3d count+3 primeros, skeleton_2d, light_3d,
-    // audio, camera). tier=4 → completo (todas las poses skeleton_3d, AnimationTree
-    // params completos, skeleton_2d con weights). SÓLO aplica a action=coords.
-    tier: Option<i64>,
-) -> Result<Value, ToolError> {
-    let proj = resolve_project(project_path.as_deref()).await?;
-    let registry = EditorRegistry::global();
-    let handler = match action.as_str() {
-        "coords" => "visual/scene_coords",
-        "summary" => "visual/scene_summary",
-        "ascii" => "visual/scene_ascii",
-        "spatial" => "visual/scene_spatial",
-        other => {
-            return Err(ToolError::invalid_params(format!(
-                "unknown visual action: {other} (coords|summary|ascii|spatial)"
-            )));
-        }
-    };
-    let a = apply_scene_context(
-        &proj,
-        args(&[
-            (
-                "scene_path",
-                scene_path
-                    .as_deref()
-                    .map(normalize_scene_path)
-                    .map(Value::String),
-            ),
-            ("max_depth", max_depth.map(|v| json!(v))),
-            ("mode", mode.map(Value::String)),
-            ("node_path", node_path.map(Value::String)),
-            ("from", from.map(Value::String)),
-            ("to", to.map(Value::String)),
-            ("of", of.map(Value::String)),
-            ("radius", radius.map(|v| json!(v))),
-            ("padding", padding.map(|v| json!(v))),
-            ("tier", tier.map(|v| json!(v))),
-        ]),
-    );
-    forward(registry, &proj, handler, a).await
-}
-
-// ============================================================
-// SCENE SCRIPT (W4 Worker-First)
-// ============================================================
-
-#[tool(
-    description = "Workers GDScript del agente: run|list|inspect. run ejecuta un worker (@tool, extends RefCounted, func run(ctx)) contra la escena: parse-check previo, save transaccional (solo si ctx.mark_modified()), snapshot+restore en fallo, coords del resultado. ctx: get_scene_root/set_scene_root/own/instance_scene/template/coords/get_node_or_null/find_nodes_by_name/remove_node/clear_children/log/error/mark_modified/output. mode=inspect es read-only detached. code (primera vez) o script_path (reintentos: parcha el mismo archivo con resource/edit_script). CONTRATO: ran=false = el worker falló (ver error) pero la tool tuvo éxito — itera parchando el script_path devuelto; la escena original queda intacta. inspect (W4b) vista READ-ONLY sin ejecutar worker: árbol recursivo (tier 1/2/3, default 1) + agregados (skeleton bones, animations, materials, lights, audio, cameras). PackedScene instanciadas opacas por defecto — opt-in vía expand_scene=[res://path.tscn,...]. NO muta."
-)]
-#[allow(clippy::too_many_arguments)]
-async fn scene_script(
-    action: String,
-    project_path: Option<String>,
-    scene_path: Option<String>,
-    code: Option<String>,
-    script_path: Option<String>,
-    mode: Option<String>,
-    save: Option<bool>,
     tier: Option<i64>,
     depth: Option<i64>,
     expand_scene: Option<Vec<String>>,
+    target: Option<String>,
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref()).await?;
     let registry = EditorRegistry::global();
@@ -1979,8 +1432,72 @@ async fn scene_script(
         .as_deref()
         .map(normalize_scene_path)
         .unwrap_or_default();
+    if let Some(t) = target.as_deref() {
+        if t == "runtime" {
+            let a = args(&[
+                ("tier", tier.map(|v| json!(v))),
+                ("depth", depth.map(|v| json!(v))),
+            ]);
+            return forward_runtime(registry, &proj, "runtime/inspect", a).await;
+        } else if t != "editor" {
+            return Err(ToolError::invalid_params(format!(
+                "unknown target: {t} (editor|runtime)"
+            )));
+        }
+    }
+    let expand_json =
+        expand_scene.map(|v| Value::Array(v.into_iter().map(Value::String).collect()));
+    let a = apply_scene_context(
+        &proj,
+        args(&[
+            (
+                "scene_path",
+                (!normalized_scene.is_empty()).then(|| Value::String(normalized_scene.clone())),
+            ),
+            ("tier", tier.map(|v| json!(v))),
+            ("depth", depth.map(|v| json!(v))),
+            ("expand_scene", expand_json),
+        ]),
+    );
+    forward(registry, &proj, "scene_script/inspect", a).await
+}
+
+#[tool(
+    description = "Ejecuta un worker GDScript (@tool, extends RefCounted, func run(ctx)) contra la escena de forma TRANSACCIONAL: parse-check previo, snapshot+restore si falla, save solo si el worker marca ctx.mark_modified(). code (primera vez) o script_path (iterar parchando el archivo devuelto). Contrato: ran=false = el worker falló pero la escena quedó intacta. mode=inspect = read-only detached. target=runtime ejecuta el worker en el juego en curso (sin save ni transaccion).",
+    read_only_hint = false,
+    destructive_hint = true,
+    open_world_hint = false
+)]
+#[allow(clippy::too_many_arguments)]
+async fn run_script(
+    project_path: Option<String>,
+    scene_path: Option<String>,
+    code: Option<String>,
+    script_path: Option<String>,
+    mode: Option<String>,
+    save: Option<bool>,
+    target: Option<String>,
+) -> Result<Value, ToolError> {
+    let proj = resolve_project(project_path.as_deref()).await?;
+    let registry = EditorRegistry::global();
+    if let Some(t) = target.as_deref() {
+        if t == "runtime" {
+            let a = args(&[
+                ("code", code.clone().map(Value::String)),
+                ("script_path", script_path.clone().map(Value::String)),
+            ]);
+            return forward_runtime(registry, &proj, "runtime/run", a).await;
+        } else if t != "editor" {
+            return Err(ToolError::invalid_params(format!(
+                "unknown target: {t} (editor|runtime)"
+            )));
+        }
+    }
+    let normalized_scene = scene_path
+        .as_deref()
+        .map(normalize_scene_path)
+        .unwrap_or_default();
     let is_inspect = mode.as_deref() == Some("inspect");
-    let expand_json = expand_scene.map(|v| Value::Array(v.into_iter().map(Value::String).collect()));
     let a = apply_scene_context(
         &proj,
         args(&[
@@ -1992,32 +1509,23 @@ async fn scene_script(
             ("script_path", script_path.map(Value::String)),
             ("mode", mode.map(Value::String)),
             ("save", save.map(Value::Bool)),
-            ("tier", tier.map(|v| json!(v))),
-            ("depth", depth.map(|v| json!(v))),
-            ("expand_scene", expand_json),
         ]),
     );
-    if action == "run" && !is_inspect {
-        // run en modo edit muta la escena (dirty si no guardó).
-        forward_mutating(
-            registry,
-            &proj,
-            "scene_script/run",
-            a,
-            &normalized_scene,
-        )
-        .await
+    if is_inspect {
+        forward(registry, &proj, "scene_script/run", a).await
     } else {
-        forward(registry, &proj, &format!("scene_script/{action}"), a).await
+        forward_mutating(registry, &proj, "scene_script/run", a, &normalized_scene).await
     }
 }
 
 // ============================================================
-// FILESYSTEM (W4b §0.12 — EditorFileSystem: scan/status/import_errors/exists/import)
+// FILESYSTEM (W4b §0.12 - EditorFileSystem: scan/status/import_errors/exists/import)
 // ============================================================
 
 #[tool(
-    description = "EditorFileSystem: scan|status|import_errors|exists|import. scan fuerza un rescan y espera a is_scanning()=false (cierra el gap EFS en frío). status reporta is_scanning + file_count recursivo. import_errors lista archivos con errores de import (walk recursivo del EFS, max_items default 100). exists consulta FileAccess.file_exists para varios paths (mejor que ResourceLoader.exists para archivos sin .import). import reimporta un path puntual vía update_file(). timeouts en segundos."
+    description = "EditorFileSystem: scan|status|import_errors|exists|import. scan fuerza un rescan y espera a is_scanning()=false (cierra el gap EFS en frío). status reporta is_scanning + file_count recursivo. import_errors lista archivos con errores de import (walk recursivo del EFS, max_items default 100). exists consulta FileAccess.file_exists para varios paths (mejor que ResourceLoader.exists para archivos sin .import). import reimporta un path puntual vía update_file(). timeouts en segundos.",
+    read_only_hint = false,
+    open_world_hint = false
 )]
 async fn filesystem(
     action: String,

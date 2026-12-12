@@ -43,7 +43,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use heren_server::lsp_bridge::{run_bridge, BridgeArgs, TopLevelCli};
+use heren_server::lsp_bridge::{BridgeArgs, TopLevelCli, run_bridge};
 
 #[tokio::main]
 async fn main() -> ExitCode {

@@ -1,8 +1,11 @@
-﻿//! Scene Validator — Dual-Engine QA for scenes
+//! Scene Validator — Dual-Engine QA for scenes
 //! Engine A: Deterministic (validate/scene, validate/node, node_query)
 //! Engine B: Heuristic/Visual (visual/summary + visual/spatial, JSON puro)
 
-use crate::scene_tool::schemas::{ScenePlan, SceneStep, SceneContext, QAReport, EngineReport, VerificationKind, QADetail, ErrorType, VerificationTarget};
+use crate::scene_tool::schemas::{
+    EngineReport, ErrorType, QADetail, QAReport, SceneContext, ScenePlan, SceneStep,
+    VerificationKind, VerificationTarget,
+};
 use serde_json::Value;
 
 pub struct SceneValidator;
@@ -19,22 +22,22 @@ impl SceneValidator {
         client: &C,
     ) -> QAReport {
         let mut report = QAReport::default();
-        
+
         // Engine A: Deterministic structural validation
         let engine_a = Self::run_engine_a(plan, context, client).await;
         report.engine_a = engine_a;
-        
+
         // Engine B: Heuristic visual validation
         let engine_b = Self::run_engine_b(plan, context, client).await;
         report.engine_b = engine_b;
-        
+
         // Merge results — clasificación por tipo de verificación (§0.6):
         // conteos/bbox/valores = dimension; existencia/conexiones = topología.
         Self::merge_reports_with_kinds(&mut report, plan);
-        
+
         report
     }
-    
+
     /// Engine A: Deterministic checks via validate/* and node_query tools
     async fn run_engine_a<C: SceneValidatorClient>(
         plan: &ScenePlan,
@@ -44,18 +47,14 @@ impl SceneValidator {
         let mut results = Vec::new();
         let warnings = Vec::new();
         let mut errors = Vec::new();
-        
+
         for target in &plan.verification {
             let detail = match target.kind {
                 VerificationKind::NodeCount => {
                     Self::check_node_count(target, context, client).await
                 }
-                VerificationKind::BBoxMax => {
-                    Self::check_bbox_max(target, context, client).await
-                }
-                VerificationKind::BBoxMin => {
-                    Self::check_bbox_min(target, context, client).await
-                }
+                VerificationKind::BBoxMax => Self::check_bbox_max(target, context, client).await,
+                VerificationKind::BBoxMin => Self::check_bbox_min(target, context, client).await,
                 VerificationKind::ScriptAttached => {
                     Self::check_script_attached(target, context, client).await
                 }
@@ -71,36 +70,45 @@ impl SceneValidator {
                 VerificationKind::PropertyValue => {
                     Self::check_property_value(target, context, client).await
                 }
-                VerificationKind::Custom(_) => {
-                    QADetail {
-                        target_id: target.id.clone(),
-                        passed: true,
-                        measured: None,
-                        expected: target.nominal,
-                        deviation: None,
-                        message: "Custom verification not implemented".to_string(),
-                        severity: "warning".to_string(),
-                    }
-                }
+                VerificationKind::Custom(_) => QADetail {
+                    target_id: target.id.clone(),
+                    passed: true,
+                    measured: None,
+                    expected: target.nominal,
+                    deviation: None,
+                    message: "Custom verification not implemented".to_string(),
+                    severity: "warning".to_string(),
+                },
             };
             results.push(detail);
         }
-        
+
         // Run validate/scene for overall structure
         if let Ok(validate_result) = client.validate_scene(&plan.scene_path).await {
-            if let Some(valid) = validate_result.get("valid").and_then(serde_json::Value::as_bool) {
+            if let Some(valid) = validate_result
+                .get("valid")
+                .and_then(serde_json::Value::as_bool)
+            {
                 if !valid {
-                    errors.push(format!("Scene validation failed: {:?}", validate_result.get("errors")));
+                    errors.push(format!(
+                        "Scene validation failed: {:?}",
+                        validate_result.get("errors")
+                    ));
                 }
             }
         }
-        
+
         let passed = results.iter().all(|r| r.passed) && errors.is_empty();
-        
+
         EngineReport {
             engine_name: "cadpy_analysis".to_string(), // deterministic
             results,
-            summary: if passed { "All deterministic checks passed" } else { "Some deterministic checks failed" }.to_string(),
+            summary: if passed {
+                "All deterministic checks passed"
+            } else {
+                "Some deterministic checks failed"
+            }
+            .to_string(),
             warnings,
             errors,
         }
@@ -116,13 +124,20 @@ impl SceneValidator {
     ) -> Vec<QADetail> {
         let mut details = Vec::new();
         for step in &plan.steps {
-            let SceneStep::Generic { id, tool, tool_action, args: _ } = step else {
+            let SceneStep::Generic {
+                id,
+                tool,
+                tool_action,
+                args: _,
+            } = step
+            else {
                 continue;
             };
             let detail = if let Some(schema) = tool_schemas.get(tool) {
                 // Schema encontrado: verificar que la action existe
                 // (buscamos "action" en properties o en una descripción)
-                let action_valid = schema.get("properties")
+                let action_valid = schema
+                    .get("properties")
                     .and_then(|p| p.get("action"))
                     .and_then(|a| a.get("enum"))
                     .and_then(|e| e.as_array())
@@ -134,7 +149,9 @@ impl SceneValidator {
                         measured: Some(1.0),
                         expected: Some(1.0),
                         deviation: Some(0.0),
-                        message: format!("GenericStep {tool}/{tool_action}: schema OK, args accepted"),
+                        message: format!(
+                            "GenericStep {tool}/{tool_action}: schema OK, args accepted"
+                        ),
                         severity: "info".to_string(),
                     }
                 } else {
@@ -144,7 +161,9 @@ impl SceneValidator {
                         measured: Some(0.0),
                         expected: Some(1.0),
                         deviation: Some(1.0),
-                        message: format!("GenericStep {tool}/{tool_action}: action '{tool_action}' not found in schema"),
+                        message: format!(
+                            "GenericStep {tool}/{tool_action}: action '{tool_action}' not found in schema"
+                        ),
                         severity: "error".to_string(),
                     }
                 }
@@ -155,7 +174,9 @@ impl SceneValidator {
                     measured: Some(0.0),
                     expected: Some(1.0),
                     deviation: Some(1.0),
-                    message: format!("GenericStep {tool}/{tool_action}: tool '{tool}' not found in plugin"),
+                    message: format!(
+                        "GenericStep {tool}/{tool_action}: tool '{tool}' not found in plugin"
+                    ),
                     severity: "error".to_string(),
                 }
             };
@@ -166,24 +187,35 @@ impl SceneValidator {
 
     /// Valida steps tipados de animación/esqueleto/tree contra el contexto.
     /// Verifica que player_path, skeleton_path, tree_path existen en la escena.
-    pub fn validate_typed_steps(
-        plan: &ScenePlan,
-        context: &SceneContext,
-    ) -> Vec<QADetail> {
+    pub fn validate_typed_steps(plan: &ScenePlan, context: &SceneContext) -> Vec<QADetail> {
         let mut details = Vec::new();
         // Build a set of known node paths for quick lookup.
-        let known_paths: std::collections::HashSet<&str> = context.nodes.iter()
-            .map(|n| n.path.as_str())
-            .collect();
+        let known_paths: std::collections::HashSet<&str> =
+            context.nodes.iter().map(|n| n.path.as_str()).collect();
 
         for step in &plan.steps {
             match step {
                 // Animation steps — check player_path exists
                 SceneStep::CreateAnimationPlayer { id, node_path, .. } => {
-                    details.push(Self::check_path_exists(id, node_path, "CreateAnimationPlayer.node_path", &known_paths));
+                    details.push(Self::check_path_exists(
+                        id,
+                        node_path,
+                        "CreateAnimationPlayer.node_path",
+                        &known_paths,
+                    ));
                 }
-                SceneStep::CreateAnimation { id, player_path, anim_name, .. } => {
-                    details.push(Self::check_path_exists(id, player_path, "CreateAnimation.player_path", &known_paths));
+                SceneStep::CreateAnimation {
+                    id,
+                    player_path,
+                    anim_name,
+                    ..
+                } => {
+                    details.push(Self::check_path_exists(
+                        id,
+                        player_path,
+                        "CreateAnimation.player_path",
+                        &known_paths,
+                    ));
                     if anim_name.is_empty() {
                         details.push(QADetail {
                             target_id: id.clone(),
@@ -196,11 +228,28 @@ impl SceneValidator {
                         });
                     }
                 }
-                SceneStep::SetAnimPlayerProps { id, player_path, .. } => {
-                    details.push(Self::check_path_exists(id, player_path, "SetAnimPlayerProps.player_path", &known_paths));
+                SceneStep::SetAnimPlayerProps {
+                    id, player_path, ..
+                } => {
+                    details.push(Self::check_path_exists(
+                        id,
+                        player_path,
+                        "SetAnimPlayerProps.player_path",
+                        &known_paths,
+                    ));
                 }
-                SceneStep::DuplicateAnimation { id, player_path, source_anim, .. } => {
-                    details.push(Self::check_path_exists(id, player_path, "DuplicateAnimation.player_path", &known_paths));
+                SceneStep::DuplicateAnimation {
+                    id,
+                    player_path,
+                    source_anim,
+                    ..
+                } => {
+                    details.push(Self::check_path_exists(
+                        id,
+                        player_path,
+                        "DuplicateAnimation.player_path",
+                        &known_paths,
+                    ));
                     if source_anim.is_empty() {
                         details.push(QADetail {
                             target_id: id.clone(),
@@ -213,8 +262,17 @@ impl SceneValidator {
                         });
                     }
                 }
-                SceneStep::RemoveAnimation { id, player_path, anim_name } => {
-                    details.push(Self::check_path_exists(id, player_path, "RemoveAnimation.player_path", &known_paths));
+                SceneStep::RemoveAnimation {
+                    id,
+                    player_path,
+                    anim_name,
+                } => {
+                    details.push(Self::check_path_exists(
+                        id,
+                        player_path,
+                        "RemoveAnimation.player_path",
+                        &known_paths,
+                    ));
                     if anim_name.is_empty() {
                         details.push(QADetail {
                             target_id: id.clone(),
@@ -227,8 +285,19 @@ impl SceneValidator {
                         });
                     }
                 }
-                SceneStep::AddTrack { id, player_path, anim_name, track_type, .. } => {
-                    details.push(Self::check_path_exists(id, player_path, "AddTrack.player_path", &known_paths));
+                SceneStep::AddTrack {
+                    id,
+                    player_path,
+                    anim_name,
+                    track_type,
+                    ..
+                } => {
+                    details.push(Self::check_path_exists(
+                        id,
+                        player_path,
+                        "AddTrack.player_path",
+                        &known_paths,
+                    ));
                     if anim_name.is_empty() {
                         details.push(QADetail {
                             target_id: id.clone(),
@@ -238,7 +307,18 @@ impl SceneValidator {
                             ..Default::default()
                         });
                     }
-                    let valid_types = ["value", "position_3d", "rotation_3d", "scale_3d", "method", "bezier", "audio", "position", "rotation", "scale"];
+                    let valid_types = [
+                        "value",
+                        "position_3d",
+                        "rotation_3d",
+                        "scale_3d",
+                        "method",
+                        "bezier",
+                        "audio",
+                        "position",
+                        "rotation",
+                        "scale",
+                    ];
                     if !valid_types.contains(&track_type.as_str()) {
                         details.push(QADetail {
                             target_id: id.clone(),
@@ -249,8 +329,19 @@ impl SceneValidator {
                         });
                     }
                 }
-                SceneStep::AddKey { id, player_path, anim_name, track_idx, .. } => {
-                    details.push(Self::check_path_exists(id, player_path, "AddKey.player_path", &known_paths));
+                SceneStep::AddKey {
+                    id,
+                    player_path,
+                    anim_name,
+                    track_idx,
+                    ..
+                } => {
+                    details.push(Self::check_path_exists(
+                        id,
+                        player_path,
+                        "AddKey.player_path",
+                        &known_paths,
+                    ));
                     if anim_name.is_empty() {
                         details.push(QADetail {
                             target_id: id.clone(),
@@ -272,10 +363,25 @@ impl SceneValidator {
                 }
                 // AnimationTree steps — check tree_path exists
                 SceneStep::CreateAnimationTree { id, node_path, .. } => {
-                    details.push(Self::check_path_exists(id, node_path, "CreateAnimationTree.node_path", &known_paths));
+                    details.push(Self::check_path_exists(
+                        id,
+                        node_path,
+                        "CreateAnimationTree.node_path",
+                        &known_paths,
+                    ));
                 }
-                SceneStep::AddBlendNode { id, tree_path, node_name, .. } => {
-                    details.push(Self::check_path_exists(id, tree_path, "AddBlendNode.tree_path", &known_paths));
+                SceneStep::AddBlendNode {
+                    id,
+                    tree_path,
+                    node_name,
+                    ..
+                } => {
+                    details.push(Self::check_path_exists(
+                        id,
+                        tree_path,
+                        "AddBlendNode.tree_path",
+                        &known_paths,
+                    ));
                     if node_name.is_empty() {
                         details.push(QADetail {
                             target_id: id.clone(),
@@ -286,8 +392,19 @@ impl SceneValidator {
                         });
                     }
                 }
-                SceneStep::ConnectBlendNodes { id, tree_path, from_node, to_node, .. } => {
-                    details.push(Self::check_path_exists(id, tree_path, "ConnectBlendNodes.tree_path", &known_paths));
+                SceneStep::ConnectBlendNodes {
+                    id,
+                    tree_path,
+                    from_node,
+                    to_node,
+                    ..
+                } => {
+                    details.push(Self::check_path_exists(
+                        id,
+                        tree_path,
+                        "ConnectBlendNodes.tree_path",
+                        &known_paths,
+                    ));
                     if from_node.is_empty() || to_node.is_empty() {
                         details.push(QADetail {
                             target_id: id.clone(),
@@ -298,8 +415,17 @@ impl SceneValidator {
                         });
                     }
                 }
-                SceneStep::SetTreeRoot { id, tree_path, root_node } => {
-                    details.push(Self::check_path_exists(id, tree_path, "SetTreeRoot.tree_path", &known_paths));
+                SceneStep::SetTreeRoot {
+                    id,
+                    tree_path,
+                    root_node,
+                } => {
+                    details.push(Self::check_path_exists(
+                        id,
+                        tree_path,
+                        "SetTreeRoot.tree_path",
+                        &known_paths,
+                    ));
                     if root_node.is_empty() {
                         details.push(QADetail {
                             target_id: id.clone(),
@@ -310,8 +436,18 @@ impl SceneValidator {
                         });
                     }
                 }
-                SceneStep::SetTreeParam { id, tree_path, param_name, .. } => {
-                    details.push(Self::check_path_exists(id, tree_path, "SetTreeParam.tree_path", &known_paths));
+                SceneStep::SetTreeParam {
+                    id,
+                    tree_path,
+                    param_name,
+                    ..
+                } => {
+                    details.push(Self::check_path_exists(
+                        id,
+                        tree_path,
+                        "SetTreeParam.tree_path",
+                        &known_paths,
+                    ));
                     if param_name.is_empty() {
                         details.push(QADetail {
                             target_id: id.clone(),
@@ -323,8 +459,18 @@ impl SceneValidator {
                     }
                 }
                 // Skeleton steps — check skeleton_path exists
-                SceneStep::AddBone { id, skeleton_path, bone_name, .. } => {
-                    details.push(Self::check_path_exists(id, skeleton_path, "AddBone.skeleton_path", &known_paths));
+                SceneStep::AddBone {
+                    id,
+                    skeleton_path,
+                    bone_name,
+                    ..
+                } => {
+                    details.push(Self::check_path_exists(
+                        id,
+                        skeleton_path,
+                        "AddBone.skeleton_path",
+                        &known_paths,
+                    ));
                     if bone_name.is_empty() {
                         details.push(QADetail {
                             target_id: id.clone(),
@@ -335,8 +481,18 @@ impl SceneValidator {
                         });
                     }
                 }
-                SceneStep::SetBoneRest { id, skeleton_path, bone_name, .. } => {
-                    details.push(Self::check_path_exists(id, skeleton_path, "SetBoneRest.skeleton_path", &known_paths));
+                SceneStep::SetBoneRest {
+                    id,
+                    skeleton_path,
+                    bone_name,
+                    ..
+                } => {
+                    details.push(Self::check_path_exists(
+                        id,
+                        skeleton_path,
+                        "SetBoneRest.skeleton_path",
+                        &known_paths,
+                    ));
                     if bone_name.is_empty() {
                         details.push(QADetail {
                             target_id: id.clone(),
@@ -348,8 +504,18 @@ impl SceneValidator {
                     }
                 }
                 // Skeleton typed steps (Fase C)
-                SceneStep::CreateSkeleton { id, node_path, bones, .. } => {
-                    details.push(Self::check_path_exists(id, node_path, "CreateSkeleton.node_path", &known_paths));
+                SceneStep::CreateSkeleton {
+                    id,
+                    node_path,
+                    bones,
+                    ..
+                } => {
+                    details.push(Self::check_path_exists(
+                        id,
+                        node_path,
+                        "CreateSkeleton.node_path",
+                        &known_paths,
+                    ));
                     // Validate bone names are not empty
                     for bone in bones {
                         if let Some(obj) = bone.as_object() {
@@ -367,8 +533,18 @@ impl SceneValidator {
                         }
                     }
                 }
-                SceneStep::SetBonePose { id, skeleton_path, bone_name, .. } => {
-                    details.push(Self::check_path_exists(id, skeleton_path, "SetBonePose.skeleton_path", &known_paths));
+                SceneStep::SetBonePose {
+                    id,
+                    skeleton_path,
+                    bone_name,
+                    ..
+                } => {
+                    details.push(Self::check_path_exists(
+                        id,
+                        skeleton_path,
+                        "SetBonePose.skeleton_path",
+                        &known_paths,
+                    ));
                     if bone_name.is_empty() {
                         details.push(QADetail {
                             target_id: id.clone(),
@@ -379,8 +555,18 @@ impl SceneValidator {
                         });
                     }
                 }
-                SceneStep::CreateIK { id, skeleton_path, ik_name, .. } => {
-                    details.push(Self::check_path_exists(id, skeleton_path, "CreateIK.skeleton_path", &known_paths));
+                SceneStep::CreateIK {
+                    id,
+                    skeleton_path,
+                    ik_name,
+                    ..
+                } => {
+                    details.push(Self::check_path_exists(
+                        id,
+                        skeleton_path,
+                        "CreateIK.skeleton_path",
+                        &known_paths,
+                    ));
                     if ik_name.is_empty() {
                         details.push(QADetail {
                             target_id: id.clone(),
@@ -391,9 +577,23 @@ impl SceneValidator {
                         });
                     }
                 }
-                SceneStep::SetSkin { id, mesh_path, skeleton_path } => {
-                    details.push(Self::check_path_exists(id, mesh_path, "SetSkin.mesh_path", &known_paths));
-                    details.push(Self::check_path_exists(id, skeleton_path, "SetSkin.skeleton_path", &known_paths));
+                SceneStep::SetSkin {
+                    id,
+                    mesh_path,
+                    skeleton_path,
+                } => {
+                    details.push(Self::check_path_exists(
+                        id,
+                        mesh_path,
+                        "SetSkin.mesh_path",
+                        &known_paths,
+                    ));
+                    details.push(Self::check_path_exists(
+                        id,
+                        skeleton_path,
+                        "SetSkin.skeleton_path",
+                        &known_paths,
+                    ));
                 }
                 // Skip Generic, AddNode, SetTransform, etc. — already validated elsewhere
                 _ => {}
@@ -403,7 +603,12 @@ impl SceneValidator {
     }
 
     /// Helper: check a node path exists in the context.
-    fn check_path_exists(id: &str, path: &str, field: &str, known: &std::collections::HashSet<&str>) -> QADetail {
+    fn check_path_exists(
+        id: &str,
+        path: &str,
+        field: &str,
+        known: &std::collections::HashSet<&str>,
+    ) -> QADetail {
         if path == "." || known.contains(path) {
             QADetail {
                 target_id: id.to_string(),
@@ -422,7 +627,7 @@ impl SceneValidator {
             }
         }
     }
-    
+
     /// Engine B: Heuristic checks via visual_text/spatial + summary (JSON puro).
     /// Fase D (§0.11): ya NO usa `capture_scene` (imagen). El summary recursivo
     /// (visual_text action="summary") trae node_count + bounds + tree_depth +
@@ -439,13 +644,18 @@ impl SceneValidator {
         // Snapshot JSON puro (sin imagen) — visual_text(action="summary").
         if let Ok(summary) = client.visual_summary(&plan.scene_path).await {
             let node_count = usize::try_from(
-                summary.get("node_count").and_then(Value::as_u64).unwrap_or(0),
+                summary
+                    .get("node_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
             )
             .unwrap_or(0);
             let expected_count = context.nodes.len();
 
             if node_count == 0 && expected_count > 0 {
-                warnings.push("Visual summary returned 0 nodes - possible structural issue".to_string());
+                warnings.push(
+                    "Visual summary returned 0 nodes - possible structural issue".to_string(),
+                );
             } else if node_count != expected_count {
                 warnings.push(format!(
                     "Node count mismatch: visual={node_count} vs context={expected_count}"
@@ -511,7 +721,7 @@ impl SceneValidator {
             errors,
         }
     }
-    
+
     /// Merge Engine A and B reports into final QAReport.
     /// Clasifica error_type por VerificationKind del target fallido:
     /// NodeCount/BBox*/PropertyValue → Dimension; el resto → Topology.
@@ -526,20 +736,20 @@ impl SceneValidator {
         let mut all_details = Vec::new();
         all_details.extend(report.engine_a.results.clone());
         all_details.extend(report.engine_b.results.clone());
-        
+
         let mut error_type = ErrorType::None;
-        
+
         for detail in &all_details {
             if !detail.passed {
-                let is_dimension = kind_by_id
-                    .get(detail.target_id.as_str())
-                    .is_some_and(|k| matches!(
+                let is_dimension = kind_by_id.get(detail.target_id.as_str()).is_some_and(|k| {
+                    matches!(
                         k,
                         VerificationKind::NodeCount
                             | VerificationKind::BBoxMax
                             | VerificationKind::BBoxMin
                             | VerificationKind::PropertyValue
-                    ));
+                    )
+                });
                 if detail.severity == "fatal" {
                     error_type = ErrorType::Fatal;
                 } else if detail.severity == "error" || detail.severity == "warning" {
@@ -558,16 +768,16 @@ impl SceneValidator {
                 }
             }
         }
-        
+
         // Check engine errors
         if !report.engine_a.errors.is_empty() || !report.engine_b.errors.is_empty() {
             error_type = ErrorType::Fatal;
         }
-        
+
         report.error_type = error_type.clone();
         report.passed = error_type == ErrorType::None;
         report.details = all_details;
-        
+
         // Generate suggestions based on error type
         report.suggestions = match report.error_type {
             ErrorType::Dimension => vec![
@@ -582,14 +792,12 @@ impl SceneValidator {
                 "Scene has fundamental issues - review plan from scratch".to_string(),
                 "Check for missing resources or invalid node types".to_string(),
             ],
-            ErrorType::None => vec![
-                "Scene validation passed - ready to commit".to_string(),
-            ],
+            ErrorType::None => vec!["Scene validation passed - ready to commit".to_string()],
         };
     }
-    
+
     // --- Individual check implementations ---
-    
+
     async fn check_node_count<C: SceneValidatorClient>(
         target: &VerificationTarget,
         context: &SceneContext,
@@ -599,7 +807,7 @@ impl SceneValidator {
         let expected = target.nominal.unwrap_or(measured);
         let deviation = (measured - expected).abs();
         let passed = deviation <= target.tolerance;
-        
+
         QADetail {
             target_id: target.id.clone(),
             passed,
@@ -610,17 +818,22 @@ impl SceneValidator {
             severity: if passed { "info" } else { "error" }.to_string(),
         }
     }
-    
+
     async fn check_bbox_max<C: SceneValidatorClient>(
         target: &VerificationTarget,
         context: &SceneContext,
         _client: &C,
     ) -> QADetail {
-        let measured = context.bbox.size.x.max(context.bbox.size.y).max(context.bbox.size.z);
+        let measured = context
+            .bbox
+            .size
+            .x
+            .max(context.bbox.size.y)
+            .max(context.bbox.size.z);
         let expected = target.nominal.unwrap_or(measured);
         let deviation = (measured - expected).abs();
         let passed = deviation <= target.tolerance;
-        
+
         QADetail {
             target_id: target.id.clone(),
             passed,
@@ -631,17 +844,22 @@ impl SceneValidator {
             severity: if passed { "info" } else { "error" }.to_string(),
         }
     }
-    
+
     async fn check_bbox_min<C: SceneValidatorClient>(
         target: &VerificationTarget,
         context: &SceneContext,
         _client: &C,
     ) -> QADetail {
-        let measured = context.bbox.size.x.min(context.bbox.size.y).min(context.bbox.size.z);
+        let measured = context
+            .bbox
+            .size
+            .x
+            .min(context.bbox.size.y)
+            .min(context.bbox.size.z);
         let expected = target.nominal.unwrap_or(measured);
         let deviation = (measured - expected).abs();
         let passed = deviation <= target.tolerance;
-        
+
         QADetail {
             target_id: target.id.clone(),
             passed,
@@ -652,16 +870,22 @@ impl SceneValidator {
             severity: if passed { "info" } else { "error" }.to_string(),
         }
     }
-    
+
     async fn check_script_attached<C: SceneValidatorClient>(
         target: &VerificationTarget,
         context: &SceneContext,
         _client: &C,
     ) -> QADetail {
         let node_path = target.node_path.as_deref().unwrap_or("");
-        let has_script = context.scripts.iter().any(|s| s.attached_to.contains(&node_path.to_string()))
-            || context.nodes.iter().any(|n| n.path == node_path && n.script_path.is_some());
-        
+        let has_script = context
+            .scripts
+            .iter()
+            .any(|s| s.attached_to.contains(&node_path.to_string()))
+            || context
+                .nodes
+                .iter()
+                .any(|n| n.path == node_path && n.script_path.is_some());
+
         QADetail {
             target_id: target.id.clone(),
             passed: has_script,
@@ -672,7 +896,7 @@ impl SceneValidator {
             severity: if has_script { "info" } else { "error" }.to_string(),
         }
     }
-    
+
     async fn check_resource_exists<C: SceneValidatorClient>(
         target: &VerificationTarget,
         context: &SceneContext,
@@ -683,12 +907,17 @@ impl SceneValidator {
         // Check 1: existe en el contexto del editor (disco / cache).
         let exists_on_disk = context.resources.iter().any(|r| r.path == resource_path);
         // Check 2: el plan lo creará vía add_resource (pre-commit es válido).
-        let will_exist = plan.steps.iter().any(|s| {
-            matches!(s, SceneStep::AddResource { path, .. } if path == resource_path)
-        });
+        let will_exist = plan
+            .steps
+            .iter()
+            .any(|s| matches!(s, SceneStep::AddResource { path, .. } if path == resource_path));
         let exists = exists_on_disk || will_exist;
-        let source = if exists_on_disk { "disk" } else { "plan (será creado en commit)" };
-        
+        let source = if exists_on_disk {
+            "disk"
+        } else {
+            "plan (será creado en commit)"
+        };
+
         QADetail {
             target_id: target.id.clone(),
             passed: exists,
@@ -699,7 +928,7 @@ impl SceneValidator {
             severity: if exists { "info" } else { "error" }.to_string(),
         }
     }
-    
+
     async fn check_signal_connected<C: SceneValidatorClient>(
         target: &VerificationTarget,
         _context: &SceneContext,
@@ -713,7 +942,7 @@ impl SceneValidator {
         } else {
             false
         };
-        
+
         QADetail {
             target_id: target.id.clone(),
             passed: connected,
@@ -724,7 +953,7 @@ impl SceneValidator {
             severity: if connected { "info" } else { "error" }.to_string(),
         }
     }
-    
+
     async fn check_node_exists<C: SceneValidatorClient>(
         target: &VerificationTarget,
         context: &SceneContext,
@@ -733,10 +962,11 @@ impl SceneValidator {
         let node_path = target.node_path.as_deref().unwrap_or("");
         // Fix 1 (2026-08-24): búsqueda por nombre BARE además de path completo.
         // node_query(get_info, "Grunt_3") funciona → validator debe ser igual.
-        let exists = context.nodes.iter().any(|n|
-            n.path == node_path || n.name == node_path
-        );
-        
+        let exists = context
+            .nodes
+            .iter()
+            .any(|n| n.path == node_path || n.name == node_path);
+
         QADetail {
             target_id: target.id.clone(),
             passed: exists,
@@ -747,7 +977,7 @@ impl SceneValidator {
             severity: if exists { "info" } else { "error" }.to_string(),
         }
     }
-    
+
     async fn check_property_value<C: SceneValidatorClient>(
         target: &VerificationTarget,
         context: &SceneContext,
@@ -757,9 +987,10 @@ impl SceneValidator {
         let selector = target.selector.as_deref().unwrap_or("");
         // Verifica primero que el nodo existe en el contexto; sin eso no
         // podemos ni intentar get_prop (evita falsos negativos).
-        let exists = context.nodes.iter().any(|n|
-            n.path == node_path || n.name == node_path
-        );
+        let exists = context
+            .nodes
+            .iter()
+            .any(|n| n.path == node_path || n.name == node_path);
         if !exists {
             return QADetail {
                 target_id: target.id.clone(),
@@ -772,26 +1003,34 @@ impl SceneValidator {
             };
         }
         // P-M3: leer la propiedad REAL vía el plugin (no del snapshot del open).
-        let (measured_f, raw_str) = match client.get_prop(&context.scene_path, node_path, selector).await {
+        let (measured_f, raw_str) = match client
+            .get_prop(&context.scene_path, node_path, selector)
+            .await
+        {
             Ok(value) => {
                 // Si viene nominal numérico, intentar comparar como número;
                 // si no, comparar como string.
                 #[allow(clippy::cast_possible_truncation)]
-                let num = value.get("value")
+                let num = value
+                    .get("value")
                     .and_then(serde_json::Value::as_f64)
                     .map(|f| f as f32);
                 let s = value.to_string();
                 (num.unwrap_or(0.0), s)
             }
-            Err(e) => return QADetail {
-                target_id: target.id.clone(),
-                passed: false,
-                measured: Some(0.0),
-                expected: target.nominal,
-                deviation: target.nominal,
-                message: format!("Property '{selector}' on '{node_path}': get_prop failed ({e})"),
-                severity: "error".to_string(),
-            },
+            Err(e) => {
+                return QADetail {
+                    target_id: target.id.clone(),
+                    passed: false,
+                    measured: Some(0.0),
+                    expected: target.nominal,
+                    deviation: target.nominal,
+                    message: format!(
+                        "Property '{selector}' on '{node_path}': get_prop failed ({e})"
+                    ),
+                    severity: "error".to_string(),
+                };
+            }
         };
         let expected = target.nominal.unwrap_or(measured_f);
         let deviation = (measured_f - expected).abs();
@@ -802,7 +1041,9 @@ impl SceneValidator {
             measured: Some(measured_f),
             expected: Some(expected),
             deviation: Some(deviation),
-            message: format!("Property '{selector}' on '{node_path}': {raw_str} (measured={measured_f}, expected={expected})"),
+            message: format!(
+                "Property '{selector}' on '{node_path}': {raw_str} (measured={measured_f}, expected={expected})"
+            ),
             severity: if passed { "info" } else { "error" }.to_string(),
         }
     }
@@ -815,7 +1056,12 @@ pub trait SceneValidatorClient: Send + Sync {
     async fn visual_summary(&self, scene_path: &str) -> Result<Value, String>;
     async fn list_signals(&self, scene_path: &str) -> Result<Value, String>;
     /// P-M3: lee una propiedad de un nodo vía node_query/get_prop.
-    async fn get_prop(&self, scene_path: &str, node_path: &str, property: &str) -> Result<Value, String>;
+    async fn get_prop(
+        &self,
+        scene_path: &str,
+        node_path: &str,
+        property: &str,
+    ) -> Result<Value, String>;
 }
 
 #[cfg(test)]
@@ -823,9 +1069,9 @@ mod tests {
     use super::*;
     use crate::scene_tool::schemas::*;
     use std::collections::HashMap;
-    
+
     struct MockClient;
-    
+
     #[async_trait::async_trait]
     impl SceneValidatorClient for MockClient {
         async fn validate_scene(&self, _scene_path: &str) -> Result<Value, String> {
@@ -845,13 +1091,18 @@ mod tests {
         async fn list_signals(&self, _scene_path: &str) -> Result<Value, String> {
             Ok(serde_json::json!({"signals": []}))
         }
-        async fn get_prop(&self, _scene_path: &str, _node_path: &str, _property: &str) -> Result<Value, String> {
+        async fn get_prop(
+            &self,
+            _scene_path: &str,
+            _node_path: &str,
+            _property: &str,
+        ) -> Result<Value, String> {
             // Mock simple: retornar 0.0 para tests. Tests específicos pueden
             // sobrescribir usando un MockClient con valores custom.
             Ok(serde_json::json!({"value": 0.0}))
         }
     }
-    
+
     #[tokio::test]
     async fn test_validate_pass() {
         let plan = ScenePlan {
@@ -860,38 +1111,51 @@ mod tests {
             workplane: Workplane::XZ,
             workplane_offset: Vector3::default(),
             steps: vec![],
-            verification: vec![
-                VerificationTarget {
-                    id: "node_count".to_string(),
-                    kind: VerificationKind::NodeCount,
-                    description: "Should have 5 nodes".to_string(),
-                    nominal: Some(5.0),
-                    tolerance: 0.0,
-                    node_path: None,
-                    selector: None,
-                },
-            ],
+            verification: vec![VerificationTarget {
+                id: "node_count".to_string(),
+                kind: VerificationKind::NodeCount,
+                description: "Should have 5 nodes".to_string(),
+                nominal: Some(5.0),
+                tolerance: 0.0,
+                node_path: None,
+                selector: None,
+            }],
             key_dimensions: HashMap::new(),
         };
-        
+
         let context = SceneContext {
             nodes: vec![
-                NodeInfo { path: "A".to_string(), ..Default::default() },
-                NodeInfo { path: "B".to_string(), ..Default::default() },
-                NodeInfo { path: "C".to_string(), ..Default::default() },
-                NodeInfo { path: "D".to_string(), ..Default::default() },
-                NodeInfo { path: "E".to_string(), ..Default::default() },
+                NodeInfo {
+                    path: "A".to_string(),
+                    ..Default::default()
+                },
+                NodeInfo {
+                    path: "B".to_string(),
+                    ..Default::default()
+                },
+                NodeInfo {
+                    path: "C".to_string(),
+                    ..Default::default()
+                },
+                NodeInfo {
+                    path: "D".to_string(),
+                    ..Default::default()
+                },
+                NodeInfo {
+                    path: "E".to_string(),
+                    ..Default::default()
+                },
             ],
             ..Default::default()
         };
-        
+
         let client = MockClient;
         let report = SceneValidator::validate_scene(&plan, &context, &client).await;
-        
+
         assert!(report.passed);
         assert_eq!(report.error_type, ErrorType::None);
     }
-    
+
     #[tokio::test]
     async fn test_validate_fail_node_count() {
         let plan = ScenePlan {
@@ -900,27 +1164,26 @@ mod tests {
             workplane: Workplane::XZ,
             workplane_offset: Vector3::default(),
             steps: vec![],
-            verification: vec![
-                VerificationTarget {
-                    id: "node_count".to_string(),
-                    kind: VerificationKind::NodeCount,
-                    description: "Should have 10 nodes".to_string(),
-                    nominal: Some(10.0),
-                    tolerance: 0.0,
-                    node_path: None,
-                    selector: None,
-                },
-            ],
+            verification: vec![VerificationTarget {
+                id: "node_count".to_string(),
+                kind: VerificationKind::NodeCount,
+                description: "Should have 10 nodes".to_string(),
+                nominal: Some(10.0),
+                tolerance: 0.0,
+                node_path: None,
+                selector: None,
+            }],
             key_dimensions: HashMap::new(),
         };
-        
+
         let context = SceneContext {
-            nodes: vec![
-                NodeInfo { path: "A".to_string(), ..Default::default() },
-            ],
+            nodes: vec![NodeInfo {
+                path: "A".to_string(),
+                ..Default::default()
+            }],
             ..Default::default()
         };
-        
+
         let client = MockClient;
         let report = SceneValidator::validate_scene(&plan, &context, &client).await;
 
@@ -935,14 +1198,24 @@ mod tests {
         struct PropMockClient;
         #[async_trait::async_trait]
         impl SceneValidatorClient for PropMockClient {
-            async fn validate_scene(&self, _: &str) -> Result<Value, String> { Ok(serde_json::json!({"valid":true})) }
-            async fn visual_summary(&self, _: &str) -> Result<Value, String> { Ok(serde_json::json!({"node_count":1, "tree_depth":1, "warnings":[]})) }
-            async fn list_signals(&self, _: &str) -> Result<Value, String> { Ok(serde_json::json!({"signals":[]})) }
+            async fn validate_scene(&self, _: &str) -> Result<Value, String> {
+                Ok(serde_json::json!({"valid":true}))
+            }
+            async fn visual_summary(&self, _: &str) -> Result<Value, String> {
+                Ok(serde_json::json!({"node_count":1, "tree_depth":1, "warnings":[]}))
+            }
+            async fn list_signals(&self, _: &str) -> Result<Value, String> {
+                Ok(serde_json::json!({"signals":[]}))
+            }
             async fn get_prop(&self, _: &str, _: &str, prop: &str) -> Result<Value, String> {
                 // Simula una propiedad medida = 3.0 cuando pide "count", error en otro caso.
-                if prop == "count" { Ok(serde_json::json!({"value": 3.0})) }
-                else if prop == "missing" { Err("not found".into()) }
-                else { Ok(serde_json::json!({"value": 0.0})) }
+                if prop == "count" {
+                    Ok(serde_json::json!({"value": 3.0}))
+                } else if prop == "missing" {
+                    Err("not found".into())
+                } else {
+                    Ok(serde_json::json!({"value": 0.0}))
+                }
             }
         }
 
@@ -988,16 +1261,33 @@ mod tests {
         };
         let context = SceneContext {
             scene_path: "res://test.tscn".into(),
-            nodes: vec![NodeInfo { path: "A".into(), ..Default::default() }],
+            nodes: vec![NodeInfo {
+                path: "A".into(),
+                ..Default::default()
+            }],
             ..Default::default()
         };
         let report = SceneValidator::validate_scene(&plan, &context, &PropMockClient).await;
         // 1 passed, 2 failed.
-        let counts: (usize, usize) = report.engine_a.results.iter()
+        let counts: (usize, usize) = report
+            .engine_a
+            .results
+            .iter()
             .filter(|d| d.target_id == "v_ok" || d.target_id == "v_fail" || d.target_id == "v_err")
-            .fold((0, 0), |(p, f), d| if d.passed { (p + 1, f) } else { (p, f + 1) });
-        assert_eq!(counts.0, 1, "caso v_ok debe pasar: {:?}", report.engine_a.results);
-        assert_eq!(counts.1, 2, "casos v_fail y v_err deben fallar: {:?}", report.engine_a.results);
+            .fold(
+                (0, 0),
+                |(p, f), d| if d.passed { (p + 1, f) } else { (p, f + 1) },
+            );
+        assert_eq!(
+            counts.0, 1,
+            "caso v_ok debe pasar: {:?}",
+            report.engine_a.results
+        );
+        assert_eq!(
+            counts.1, 2,
+            "casos v_fail y v_err deben fallar: {:?}",
+            report.engine_a.results
+        );
         assert!(!report.passed);
     }
 }
