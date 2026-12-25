@@ -668,23 +668,30 @@ func _capture_visual(ctx: WorkerCtx, spec: Dictionary) -> Dictionary:
 
 
 func _anchor_world_aabb(node: Node) -> Array:
-	var gi := _find_geometry_instance(node)
-	if gi == null:
+	# Union de TODA la geometria visible del subarbol: un personaje con
+	# varias mallas (cuerpo+cabeza+brazos) se recorta entero, no solo a
+	# la primera malla encontrada. (o(###o))
+	var boxes: Array = []
+	_collect_world_aabbs(node, boxes)
+	if boxes.is_empty():
 		return [AABB(), false]
-	gi.force_update_transform()  # el padre pudo moverse en este mismo tick (o(###o))
-	var xf: Transform3D = gi.global_transform if gi.is_inside_tree() else gi.transform
-	return [xf * gi.get_aabb(), true]
+	var aabb: AABB = boxes[0]
+	for i in range(1, boxes.size()):
+		aabb = aabb.merge(boxes[i] as AABB)
+	return [aabb, true]
 
 
-func _find_geometry_instance(node: Node) -> GeometryInstance3D:
+func _collect_world_aabbs(node: Node, out: Array) -> void:
 	if node is GeometryInstance3D:
-		return node as GeometryInstance3D
+		var gi := node as GeometryInstance3D
+		var shown: bool = gi.is_visible_in_tree() if gi.is_inside_tree() else gi.visible
+		if shown:
+			gi.force_update_transform()  # el padre pudo moverse en este mismo tick (o(###o))
+			var xf: Transform3D = gi.global_transform if gi.is_inside_tree() else gi.transform
+			out.append(xf * gi.get_aabb())
 	for child in node.get_children():
 		if child is Node:
-			var hit := _find_geometry_instance(child as Node)
-			if hit != null:
-				return hit
-	return null
+			_collect_world_aabbs(child as Node, out)
 
 
 func _draw_border(img: Image) -> void:

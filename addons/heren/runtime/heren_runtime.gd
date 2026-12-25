@@ -97,6 +97,11 @@ class RuntimeCtx extends RefCounted:
 
 func _ready() -> void:
 	_project_path = _detect_project_path()
+	# Buffer WS amplio: la respuesta de run_script puede llevar una captura
+	# anclada JPEG (base64); con 64 KiB por defecto wslay falla en silencio
+	# y el server acaba en tool timeout. (o(###o))
+	socket.inbound_buffer_size = 4 * 1024 * 1024
+	socket.outbound_buffer_size = 4 * 1024 * 1024
 	_poll_timer = Timer.new()
 	_poll_timer.wait_time = POLL_INTERVAL
 	_poll_timer.timeout.connect(_poll_socket)
@@ -467,23 +472,30 @@ func _capture_runtime_visual(ctx: RuntimeCtx, spec: Dictionary) -> Dictionary:
 
 
 func _anchor_world_aabb_rt(node: Node) -> Array:
-	var gi := _find_geometry_instance_rt(node)
-	if gi == null:
+	# Union de TODA la geometria visible del subarbol (mismo contrato que
+	# el editor): un CharacterBody3D con varias mallas se recorta entero,
+	# no solo a la primera. (o(###o))
+	var boxes: Array = []
+	_collect_world_aabbs_rt(node, boxes)
+	if boxes.is_empty():
 		return [AABB(), false]
-	gi.force_update_transform()
-	var xf: Transform3D = gi.global_transform if gi.is_inside_tree() else gi.transform
-	return [xf * gi.get_aabb(), true]
+	var aabb: AABB = boxes[0]
+	for i in range(1, boxes.size()):
+		aabb = aabb.merge(boxes[i] as AABB)
+	return [aabb, true]
 
 
-func _find_geometry_instance_rt(node: Node) -> GeometryInstance3D:
+func _collect_world_aabbs_rt(node: Node, out: Array) -> void:
 	if node is GeometryInstance3D:
-		return node as GeometryInstance3D
+		var gi := node as GeometryInstance3D
+		var shown: bool = gi.is_visible_in_tree() if gi.is_inside_tree() else gi.visible
+		if shown:
+			gi.force_update_transform()
+			var xf: Transform3D = gi.global_transform if gi.is_inside_tree() else gi.transform
+			out.append(xf * gi.get_aabb())
 	for child in node.get_children():
 		if child is Node:
-			var hit := _find_geometry_instance_rt(child as Node)
-			if hit != null:
-				return hit
-	return null
+			_collect_world_aabbs_rt(child as Node, out)
 
 
 func _draw_border_rt(img: Image) -> void:

@@ -36,6 +36,11 @@ var _last_known_port: int = 0  # último puerto leído del discovery file
 
 func _ready() -> void:
 	_project_path = ProjectSettings.globalize_path("res://")
+	# Capturas ancladas viajan como JPEG base64 dentro de una respuesta WS:
+	# el buffer por defecto (64 KiB) hacia fallar en silencio capturas
+	# grandes (ERR_OUT_OF_MEMORY en wslay -> tool timeout). (o(###o))
+	socket.inbound_buffer_size = 4 * 1024 * 1024
+	socket.outbound_buffer_size = 4 * 1024 * 1024
 
 	_reconnect_timer = Timer.new()
 	_reconnect_timer.one_shot = true

@@ -30,10 +30,10 @@ Heren connects a coding agent to a live Godot editor over MCP, plus an optional 
 ## Demo
 
 <picture>
-  <img src="assets/demo-capture.jpg" alt="Anchored capture of a CharacterBody3D in the Godot editor viewport, cropped to its projected bounds" width="300">
+  <img src="assets/demo-capture.jpg" alt="Anchored capture of a small explorer robot and the two pines framing it in the running Godot game viewport, cropped to the projected bounds of that node group" width="720">
 </picture>
 
-This crop comes from a real run. A worker moved the body node, then `ctx.capture({"node": "./E2EComplex/Body"})` returned the editor viewport trimmed to the projected bounds of that node, together with its `screen_rect`. The same capture a step earlier produced a baseline, and the diff between both frames measured 93.2 percent. Coordinates alone would have told the agent the node moved. The anchored capture proves what the move looks like.
+A worker moved the CharacterBody3D inside the hero group in the running game, then `ctx.capture({"node": "./Cast"})` returned this frame: the runtime viewport trimmed to the projected bounds of the node group (the robot and the two pines around it). Coordinates told the agent where the body was; the capture shows what the move looks like.
 
 ## How it compares
 

@@ -131,6 +131,7 @@ func _init() -> void:
 	_run("scene_script run ctx.snapshot_subtree adjunta subárbol al receipt", _test_w4b_receipt_snapshot_subtree)
 	_run("W4 capture sin editor devuelve error accionable (Fase 3)", _test_w4_capture_graceful_without_editor)
 	_run("W4 capture diff: identicas 0, opuestas ~100 (Fase 3)", _test_w4_capture_diff_math)
+	_run("Ancla compuesta: AABB une la geometria visible del subarbol", _test_anchor_world_aabb_unions_subtree)
 	_run("RuntimeCtx detached: nodos relativos + capture graceful (Fase 4)", _test_runtime_ctx_detached)
 
 	print("RESULT: %d passed, %d failed" % [_passed, _failed])
@@ -1428,6 +1429,42 @@ func _test_w4_capture_diff_math() -> bool:
 		return false
 	if diff < 90.0:
 		push_error("diff de imagenes opuestas deberia ser ~100, fue %s" % diff)
+		return false
+	return true
+
+
+func _test_anchor_world_aabb_unions_subtree() -> bool:
+	# Ancla compuesta: el AABB proyectado une toda la geometria visible
+	# del subarbol y excluye la oculta. (o(###o))
+	var root := Node3D.new()
+	root.name = "Root"
+	var box := BoxMesh.new()
+	box.size = Vector3(1, 1, 1)
+	var a := MeshInstance3D.new()
+	a.mesh = box
+	root.add_child(a)
+	var b := MeshInstance3D.new()
+	b.mesh = box
+	b.position = Vector3(3, 0, 0)
+	root.add_child(b)
+	var hidden := MeshInstance3D.new()
+	hidden.mesh = box
+	hidden.position = Vector3(0, 20, 0)
+	hidden.visible = false
+	root.add_child(hidden)
+	var h: Node = SceneScriptScript.new()
+	var found: Array = h._anchor_world_aabb(root)
+	h.free()
+	root.free()
+	if not bool(found[1]):
+		push_error("ancla compuesta sin aabb")
+		return false
+	var aabb: AABB = found[0]
+	if absf(aabb.position.x - (-0.5)) > 0.01 or absf(aabb.size.x - 4.0) > 0.01:
+		push_error("union x mal: pos=%s size=%s" % [aabb.position, aabb.size])
+		return false
+	if absf(aabb.position.y - (-0.5)) > 0.01 or absf(aabb.size.y - 1.0) > 0.01:
+		push_error("la malla oculta no debio entrar al aabb: pos=%s size=%s" % [aabb.position, aabb.size])
 		return false
 	return true
 

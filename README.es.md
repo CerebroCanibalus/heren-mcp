@@ -30,10 +30,10 @@ Heren conecta un agente de código con un editor de Godot en vivo mediante MCP, 
 ## Demo
 
 <picture>
-  <img src="assets/demo-capture.jpg" alt="Captura anclada de un CharacterBody3D en el viewport del editor de Godot, recortada a sus límites proyectados" width="300">
+  <img src="assets/demo-capture.jpg" alt="Captura anclada de un pequeño robot explorador y los dos pinos que lo enmarcan en el viewport del juego Godot en ejecución, recortada a los límites proyectados de ese grupo de nodos" width="720">
 </picture>
 
-Este recorte viene de una ejecución real. Un worker movió el nodo cuerpo y después `ctx.capture({"node": "./E2EComplex/Body"})` devolvió el viewport del editor recortado a los límites proyectados de ese nodo, junto con su `screen_rect`. La misma captura un paso antes había guardado una baseline, y la diferencia entre ambos frames midió 93,2 por ciento. Las coordenadas solas le dirían al agente que el nodo se movió. La captura anclada prueba cómo se ve el movimiento.
+Un worker movió el CharacterBody3D dentro del grupo protagonista en el juego en ejecución y después `ctx.capture({"node": "./Cast"})` devolvió este frame: el viewport del runtime recortado a los límites proyectados del grupo de nodos (el robot y los dos pinos que lo rodean). Las coordenadas le dijeron al agente dónde estaba el cuerpo; la captura muestra cómo se ve el movimiento.
 
 ## Comparativa
 
