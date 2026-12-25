@@ -1,225 +1,226 @@
-# Contribuir a Heren MCP
+# Contributing to Heren MCP
 
-Gracias por tu interés en mejorar Heren MCP. Este documento es la guía viva del
-proyecto: qué queremos que aportes, cómo lo haces y qué esperamos en un PR.
+Thank you for your interest in improving Heren MCP. This is the living guide for the
+project: what we want you to contribute, how to do it, and what we expect in a PR.
 
-> **Estado actual (v6.0, worker-first):** server en **Rust** (FlojoMCP) + plugin en
-> **GDScript** (Godot 4.8+). Solo **6 tools** (`health`, `inspect`, `run_script`,
-> `validate`, `filesystem`, `scene`); la capacidad se extiende con workers
-> GDScript, no con tools nuevas. El bridge Python v3 está archivado en
-> `archive/v3` — no añadas código Python.
+> **Current state (v6.0, worker-first):** server in **Rust** (FlojoMCP) + plugin in
+> **GDScript** (Godot 4.8+). Only **6 tools** (`health`, `inspect`, `run_script`,
+> `validate`, `filesystem`, `scene`); capability is extended through GDScript
+> workers, not new tools. The Python v3 bridge is archived in `archive/v3` — do
+> not add Python code.
 
 ---
 
-## 1. Qué queremos que aportes (en orden de valor)
+## 1. What we want you to contribute (in order of value)
 
-Como mantenedor, esto es lo que más nos ayuda, de mayor a menor impacto:
+As maintainers, this is what helps us most, from highest to lowest impact:
 
-1. **Reportes de bug con repro mínimo.** Un proyecto Godot mínimo + pasos exactos +
-   logs (`HEREN_LOG_FILE`) + versiones (OS, Rust, Godot, Heren). Vale más que un
-   PR con código que no reproducimos.
-2. **Templates nuevos.** El sistema de templates es transversal (cualquier tool
-   puede instanciarlos). Añadir un `.tscn` + entrada en `metadata.json` + test
-   es la contribución más útil por línea de código.
-3. **Ejemplos de workers reutilizables.** Snippets que resuelven tareas reales
-   (animar un personaje, armar un HUD, importar assets). Van en `docs/` o como
-   recetas en el README.
-4. **Documentación y traducción.** El README principal es inglés + `README.es.md`;
-   `docs/API.es.md`, `docs/INSTALL.es.md` y `docs/ARCHITECTURE.md` están
-   desactualizados (v4). Actualizarlos es trabajo muy valioso.
-5. **Tests.** Helpers puros en `addons/heren/tests/run_tests.gd` (GDScript) y
-   paridad/latencia en `crates/heren-server/tests/` (Rust).
-6. **Casos edge y capturas.** Si algo se rompe en tu proyecto real, un `.tscn`
-   mínimo que lo reproduzca es oro.
-7. **Rendimiento medido.** Con números antes/después y `cargo bench`.
+1. **Bug reports with a minimal repro.** A minimal Godot project + exact steps +
+   logs (`HEREN_LOG_FILE`) + versions (OS, Rust, Godot, Heren). Worth more than a
+   PR with code we cannot reproduce.
+2. **New templates.** The template system is cross-cutting (any tool can instantiate
+   them). Adding a `.tscn` + an entry in `metadata.json` + a test is the most
+   useful contribution per line of code.
+3. **Reusable worker examples.** Snippets that solve real tasks (animating a
+   character, building a HUD, importing assets). They live in `docs/` or as recipes
+   in the README.
+4. **Documentation and translations.** The main README is English + `README.es.md`;
+   `docs/API.es.md`, `docs/INSTALL.es.md` and `docs/ARCHITECTURE.md` are outdated
+   (v4). Updating them is very valuable work.
+5. **Tests.** Pure helpers in `addons/heren/tests/run_tests.gd` (GDScript) and
+   parity/latency in `crates/heren-server/tests/` (Rust).
+6. **Edge cases and captures.** If something breaks in your real project, a minimal
+   `.tscn` that reproduces it is gold.
+7. **Measured performance.** With before/after numbers and `cargo bench`.
 
-## 2. Qué NO queremos sin discusión previa
+## 2. What we do NOT want without prior discussion
 
-- **Tools nuevas.** El modelo worker-first (6 tools) es una decisión de diseño.
-  Si crees que falta una primitiva, abre un issue primero.
-- **Refactors amplios** o renombres masivos sin justificación.
-- **Cambios de arquitectura** (nuevos autoloads, nuevos registries, sesiones).
-- **Bumps de dependencias** sin motivo de seguridad o bug.
-- **Cambios de API pública** (nombres de tools, acciones, campos del receipt) sin
-  issue y sin actualizar `docs/API.md` + `docs/API.es.md`.
+- **New tools.** The worker-first model (6 tools) is a design decision. If you
+  think a primitive is missing, open an issue first.
+- **Broad refactors** or large-scale renames without justification.
+- **Architecture changes** (new autoloads, new registries, sessions).
+- **Dependency bumps** without a security or bug reason.
+- **Public API changes** (tool names, actions, receipt fields) without an issue and
+  without updating `docs/API.md` + `docs/API.es.md`.
 
-## 3. Cómo contribuir sin programar
+## 3. How to contribute without coding
 
-- Abre un issue con un **repro mínimo** (proyecto Godot + pasos).
-- Mejora la documentación o traduce (`README.es.md`, `docs/*.es.md`).
-- Prueba una release pre-release y reporta lo que falle.
-- Responde preguntas en Issues/Discussions.
+- Open an issue with a **minimal repro** (Godot project + steps).
+- Improve documentation or translate (`README.es.md`, `docs/*.es.md`).
+- Test a pre-release and report what breaks.
+- Answer questions in Issues/Discussions.
 
-## 4. Setup de desarrollo
+## 4. Development setup
 
-### Requisitos
+### Requirements
 
-- Windows 10/11 (Linux/macOS parcialmente soportados, ver README).
+- Windows 10/11 (Linux/macOS partially supported, see README).
 - Rust stable (MSRV **1.88**).
-- Godot **4.8** (console exe en PATH o `GODOT_EXE`).
+- Godot **4.8** (console exe on PATH or `GODOT_EXE`).
 - Git.
 
-### Clonar y compilar
+### Clone and build
 
 ```bash
 git clone https://github.com/CerebroCanibalus/heren-mcp.git
 cd heren-mcp
 scripts/heren-build.bat        # VsDevCmd + debug + test + release + clippy
-# o directamente:
+# or directly:
 cargo build --release
 ```
 
-> El `.cargo/config.toml` es **local por máquina** (linker MSVC) y está
-> gitignored — no lo versiones.
+> `.cargo/config.toml` is **per-machine** (MSVC linker) and gitignored — do not
+> version it.
 
-### Validar el plugin GDScript
+### Validate the GDScript plugin
 
-Requiere el plugin instalado en el fixture:
+Requires the plugin installed in the fixture:
 
 ```bash
-# 1. Sincronizar plugin al fixture (content-aware)
+# 1. Sync plugin into the fixture (content-aware)
 python scripts/install_plugin.py --project fixtures/empty_project --force
 
-# 2. Grafo headless: detecta parse errors que rompen TODO el plugin
+# 2. Headless graph: detects parse errors that break the WHOLE plugin
 godot --headless --editor --path fixtures/empty_project --quit-after 6
 
-# 3. Tests GDScript unitarios (helpers puros)
+# 3. GDScript unit tests (pure helpers)
 godot --headless --path fixtures/empty_project --script res://addons/heren/tests/run_tests.gd
 
-# 4. (opcional) validador 1-click
+# 4. (optional) one-click validator
 scripts/validate_plugin.bat
 ```
 
-> **Regla de oro:** un parse error en un handler rompe **todo** el plugin (el
-> editor no conecta sin error visible). SIEMPRE valida el grafo headless tras
-> editar handlers GDScript. El CI lo hace automáticamente.
+> **Golden rule:** a parse error in one handler breaks **the whole** plugin (the
+> editor does not connect with no visible error). ALWAYS validate the headless
+> graph after editing GDScript handlers. CI does this automatically.
 
-### Tests Rust
+### Rust tests
 
 ```bash
 cargo test --all                  # unit + integration
-cargo clippy --all -- -D warnings # lints (pedantic activo)
-cargo fmt --all -- --check        # formato
+cargo clippy --all -- -D warnings # lints (pedantic active)
+cargo fmt --all -- --check        # format
 ```
 
-## 5. Flujo de contribución
+## 5. Contribution flow
 
-1. **Fork** y rama: `git checkout -b feat/mi-contribucion` (o `fix/`, `docs/`, `test/`).
-2. **Cambios pequeños y enfocados.** Un PR = un cambio coherente.
-3. **Tests verdes** (Rust + GDScript + grafo headless).
-4. **Commits** con Conventional Commits (ver §8).
-5. **Actualiza documentación** si tocas API, tools o comportamiento.
-6. **PR** con descripción clara y checklist (§10).
+1. **Fork** and branch: `git checkout -b feat/my-contribution` (or `fix/`, `docs/`, `test/`).
+2. **Small, focused changes.** One PR = one coherent change.
+3. **Tests green** (Rust + GDScript + headless graph).
+4. **Commits** with Conventional Commits (see §9).
+5. **Update documentation** if you touch API, tools or behavior.
+6. **PR** with a clear description and checklist (§10).
 
-## 6. Cómo añadir un template (alta prioridad)
+## 6. How to add a template (high priority)
 
-El sistema de templates es **transversal**: cualquier tool puede instanciarlos.
-Modelo híbrido: templates `.tscn` + params por **nombre de nodo canónico**. NUNCA
-generar el árbol con código GDScript.
+The template system is **cross-cutting**: any tool can instantiate templates.
+Hybrid model: `.tscn` templates + params by **canonical node name**. NEVER
+generate the tree with GDScript code.
 
-### Los 3 archivos que tocar
+### The 3 files to touch
 
 ```
-addons/heren/templates/<categoria>/mi_template.tscn   # 1. el .tscn con nodos canónicos
-addons/heren/templates/metadata.json                  # 2. entrada en el índice
-addons/heren/tests/run_tests.gd                       # 3. test de instanciación
+addons/heren/templates/<category>/my_template.tscn   # 1. the .tscn with canonical nodes
+addons/heren/templates/metadata.json                 # 2. entry in the index
+addons/heren/tests/run_tests.gd                      # 3. instantiation test
 ```
 
-### Paso 1 — El `.tscn` con nodos canónicos
+### Step 1 — The `.tscn` with canonical nodes
 
-Template normal (Control 2D o Node3D). Los nodos que el agente personalizará tienen
-nombres canónicos (`Fill`, `Background`, `Label`, `Icon`, `Count`). Las propiedades
-setteables son directas del nodo (ColorRect `color`, Label `text`, TextureRect
-`texture`). Los StyleBoxFlat van fijos en sub_resources.
+A normal template (2D Control or Node3D). Nodes the agent will customize have
+canonical names (`Fill`, `Background`, `Label`, `Icon`, `Count`). Settable
+properties are direct node properties (ColorRect `color`, Label `text`,
+TextureRect `texture`). StyleBoxFlat goes in sub_resources (fine styling is done
+via `ui/theme`).
 
-### Paso 2 — Entrada en `metadata.json`
+### Step 2 — Entry in `metadata.json`
 
 ```json
 {
-  "name": "mi_template",
+  "name": "my_template",
   "category": "hud",
-  "description": "Qué hace y qué nodos canónicos expone",
-  "file": "hud/mi_template.tscn",
+  "description": "What it does and which canonical nodes it exposes",
+  "file": "hud/my_template.tscn",
   "params": [
-    {"name": "color", "target": "Fill", "property": "color", "description": "Color del relleno"},
+    {"name": "color", "target": "Fill", "property": "color", "description": "Fill color"},
     {"name": "text", "target": ".", "property": "text", "description": "Target '.' = root"},
-    {"name": "icon", "target": "Icon", "property": "texture", "resource": true, "description": "resource:true carga el path res://"}
+    {"name": "icon", "target": "Icon", "property": "texture", "resource": true, "description": "resource:true loads the res:// path"}
   ]
 }
 ```
 
-Reglas de `params`:
-- `target` → nodo hijo por path (`.` = root). `targets` (array) → mismo valor a varios nodos.
-- `property` → propiedad directa del nodo. Las theme overrides funcionan
+Rules for `params`:
+- `target` → child node by path (`.` = root). `targets` (array) → same value to several nodes.
+- `property` → direct node property. Theme overrides work
   (`theme_override_colors/font_color`).
-- `resource: true` → el valor es un path `res://...` que se carga con `load()`.
-- Los valores viajan por el **sistema de coordenadas**: `{x,y}` → Vector2, `{r,g,b,a}` → Color.
+- `resource: true` → the value is a `res://...` path loaded with `load()`.
+- Values travel through the **coordinate system**: `{x,y}` → Vector2, `{r,g,b,a}` → Color.
 
-### Paso 3 — Test de instanciación en `run_tests.gd`
+### Step 3 — Instantiation test in `run_tests.gd`
 
 ```gdscript
-func _test_mi_template_instantiate() -> bool:
-	var instance: Node = TemplateRegistryScript.instantiate("mi_template", {
+func _test_my_template_instantiate() -> bool:
+	var instance: Node = TemplateRegistryScript.instantiate("my_template", {
 		"color": {"r": 0.9, "g": 0.2, "b": 0.2, "a": 1.0},
 	})
 	if instance == null:
-		push_error("instantiate(mi_template) = null")
+		push_error("instantiate(my_template) = null")
 		return false
 	var fill: ColorRect = instance.get_node_or_null("Fill") as ColorRect
 	if fill == null or not fill.color.is_equal_approx(Color(0.9, 0.2, 0.2, 1.0)):
-		push_error("Fill no seteado")
+		push_error("Fill not set")
 		instance.free()
 		return false
 	instance.free()
 	return true
 ```
 
-Y registrarlo en `_init()` con
-`_run("mi_template instantiate", _test_mi_template_instantiate)`.
+Register it in `_init()` with
+`_run("my_template instantiate", _test_my_template_instantiate)`.
 
-> Los `.tscn` de templates se cargan sin importar (PackedScene directa). Un `.tscn`
-> con Parse Error rompe el grafo — valida siempre.
+> Template `.tscn` files are loaded directly as PackedScene (no import needed). A
+> `.tscn` with a Parse Error breaks the whole graph — always validate.
 
-## 7. Cómo añadir un ejemplo de worker
+## 7. How to add a worker example
 
-Los workers son el corazón del proyecto. Si tienes un patrón que resuelve algo útil
-(animar un personaje, armar un HUD, importar assets), compártelo:
+Workers are the heart of the project. If you have a pattern that solves something
+useful (animating a character, building a HUD, importing assets), share it:
 
-1. Ponlo en `docs/` o como snippet en el README con el código GDScript completo.
-2. Asegúrate de que use `ctx.ensure_unique_child_name()` antes de `add_child`,
-   `ctx.own()`, `ctx.mark_modified()`, y APIs dudosas con `has_method()`.
-3. Si usa captura anclada, menciona el `screen_rect` y el `diff_vs_before_pct`.
-4. Idealmente, añade un test en `run_tests.gd` si hay un helper puro implicado.
+1. Put it in `docs/` or as a snippet in the README with the full GDScript code.
+2. Make sure it uses `ctx.ensure_unique_child_name()` before `add_child`,
+   `ctx.own()`, `ctx.mark_modified()`, and `has_method()` for doubtful APIs.
+3. If it uses anchored capture, mention `screen_rect` and `diff_vs_before_pct`.
+4. Ideally, add a test in `run_tests.gd` if a pure helper is involved.
 
-## 8. Cómo añadir una tool (solo si se acuerda antes)
+## 8. How to add a tool (only if agreed beforehand)
 
-Las tools son **primitivas**. Solo se añade una si falta una capacidad que no se
-puede expresar con los workers actuales. Requiere issue previo y consenso.
+Tools are **primitives**. Only add one if a capability cannot be expressed with the
+current workers. Requires a prior issue and consensus.
 
-Si se aprueba, sigue 4 capas:
+If approved, follow 4 layers:
 
-### Paso 1 — Schema en Rust (`crates/heren-server/src/server.rs`)
+### Step 1 — Schema in Rust (`crates/heren-server/src/server.rs`)
 
 ```rust
-#[tool(description = "MiTool (v6): op1|op2 - descripción. TODOS los args opcionales (defaults por action).")]
-async fn mi_tool(
+#[tool(description = "MyTool (v6): op1|op2 - description. ALL args optional (defaults by action).")]
+async fn my_tool(
     action: String,
     project_path: Option<String>,
-    // ... más args Option<>
+    // ... more Option<> args
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     // ...
 }
 ```
 
-Todos los args excepto `action` son `Option<>` (el plugin aplica defaults).
+All args except `action` are `Option<>` (the plugin applies defaults).
 
-### Paso 2 — Handler en GDScript (`addons/heren/handlers/`)
+### Step 2 — Handler in GDScript (`addons/heren/handlers/`)
 
 ```gdscript
 extends "res://addons/heren/handlers/heren_handler.gd"
 
-func handle_mi_tool(args: Dictionary) -> Dictionary:
+func handle_my_tool(args: Dictionary) -> Dictionary:
     var action: String = args.get("action", "")
     match action:
         "op1":
@@ -227,113 +228,113 @@ func handle_mi_tool(args: Dictionary) -> Dictionary:
         "op2":
             return _op2(args)
         _:
-            return _err("action desconocida: " + action)
+            return _err("unknown action: " + action)
 ```
 
-Los errores SIEMPRE devuelven `_err("mensaje")` → shape `{"ok": false, "error": ...}`.
-Los éxitos devuelven `{"ok": true, ...}`.
+Errors ALWAYS return `_err("message")` → shape `{"ok": false, "error": ...}`.
+Successes return `{"ok": true, ...}`.
 
-### Paso 3 — Registrar en `editor_plugin.gd` y `dispatcher.gd`
+### Step 3 — Register in `editor_plugin.gd` and `dispatcher.gd`
 
 ```gdscript
 # editor_plugin.gd
-const MiToolHandlersScript := preload("handlers/mi_tool_handlers.gd")
-var _mi_tool_handlers: Node
-# en _enter_tree:
-_mi_tool_handlers = MiToolHandlersScript.new()
-_mi_tool_handlers.set_editor_plugin(self)
-add_child(_mi_tool_handlers)
-_dispatcher.register_handler("mi_tool", _mi_tool_handlers)
-# en _exit_tree: queue_free + null
+const MyToolHandlersScript := preload("handlers/my_tool_handlers.gd")
+var _my_tool_handlers: Node
+# in _enter_tree:
+_my_tool_handlers = MyToolHandlersScript.new()
+_my_tool_handlers.set_editor_plugin(self)
+add_child(_my_tool_handlers)
+_dispatcher.register_handler("my_tool", _my_tool_handlers)
+# in _exit_tree: queue_free + null
 ```
 
-### Paso 4 — Tests
+### Step 4 — Tests
 
-- Rust: añade la tool a `EXPECTED_TOOLS` en `tests/tools_parity.rs` (el test
-  `all_tools_have_non_empty_descriptions` lo exige).
-- GDScript: añade helpers puros a `addons/heren/tests/run_tests.gd` si aplica.
-- Actualiza `docs/API.md`, `docs/API.es.md`, `README.md` y `AGENTS.md`.
+- Rust: add the tool to `EXPECTED_TOOLS` in `tests/tools_parity.rs` (the test
+  `all_tools_have_non_empty_descriptions` requires it).
+- GDScript: add pure helpers to `addons/heren/tests/run_tests.gd` if applicable.
+- Update `docs/API.md`, `docs/API.es.md`, `README.md` and `AGENTS.md`.
 
-## 9. Estilo / Code Style
+## 9. Style / Code Style
 
 ### Rust
 
-- `cargo clippy --all -- -D warnings` (pedantic activo).
-- `cargo fmt --all` antes de commitear.
-- Errores con `thiserror`/`ToolError`, nunca `unwrap()` en producción.
-- `unsafe` solo con comentario `SAFETY`.
+- `cargo clippy --all -- -D warnings` (pedantic active).
+- `cargo fmt --all` before committing.
+- Errors with `thiserror`/`ToolError`, never `unwrap()` in production.
+- `unsafe` only with a `SAFETY` comment.
 
 ### GDScript
 
-- Tabs (default de Godot), nombres `snake_case`, `_` para métodos privados.
-- Toda clase handler extiende `heren_handler.gd` y usa `_err()` para errores.
-- Tipado estático siempre (ver `AGENTS.md` §1).
-- Comentarios en español para lógica compleja.
+- Tabs (Godot default), `snake_case` names, `_` for private methods.
+- Every handler class extends `heren_handler.gd` and uses `_err()` for errors.
+- Static typing always (see `AGENTS.md` §1).
+- Comments in Spanish for complex logic.
 
 ### Commits
 
 Conventional Commits:
 
 ```
-feat(tool): añadir mi_tool con ops op1/op2
-fix(plugin): corregir parse error en node_handlers
-test(core): añadir benchmarks para list_tools
-refactor(cleanup): fase X - descripción
-docs: actualizar CONTRIBUTING con guía de tools
+feat(tool): add my_tool with ops op1/op2
+fix(plugin): fix parse error in node_handlers
+test(core): add benchmarks for list_tools
+refactor(cleanup): phase X - description
+docs: update CONTRIBUTING with tool guide
 ```
 
-## 10. Checklist del PR
+## 10. PR checklist
 
-- [ ] `cargo test --all`, `cargo clippy -D warnings`, `cargo fmt --check` verdes
-- [ ] Grafo headless Godot sin `SCRIPT ERROR|Parse Error`
+- [ ] `cargo test --all`, `cargo clippy -D warnings`, `cargo fmt --check` green
+- [ ] Headless Godot graph without `SCRIPT ERROR|Parse Error`
 - [ ] `godot --headless --path fixtures/empty_project --script res://addons/heren/tests/run_tests.gd` → `N passed, 0 failed`
-- [ ] Tests añadidos (Rust o GDScript) cuando aplica
-- [ ] Documentación actualizada (`README.md`, `README.es.md`, `docs/API*.md`, `AGENTS.md`)
-- [ ] Sin breaking changes sin justificación
-- [ ] Descripción clara del PR: qué, por qué y cómo probarlo
+- [ ] Tests added (Rust or GDScript) when applicable
+- [ ] Documentation updated (`README.md`, `README.es.md`, `docs/API*.md`, `AGENTS.md`)
+- [ ] No breaking changes without justification
+- [ ] Clear PR description: what, why, and how to test
 
-## 11. Reportar bugs / Reporting Bugs
+## 11. Reporting bugs / Reporting Bugs
 
-Busca en [Issues](https://github.com/CerebroCanibalus/heren-mcp/issues) antes.
+Search [Issues](https://github.com/CerebroCanibalus/heren-mcp/issues) first.
 
 ```markdown
-**Descripción:** breve descripción
+**Description:** short description
 
-**Pasos para reproducir:** 1. ... 2. ...
+**Steps to reproduce:** 1. ... 2. ...
 
-**Esperado:** ... **Actual:** ...
+**Expected:** ... **Actual:** ...
 
-**Entorno:**
+**Environment:**
 - OS: Windows 11 / Ubuntu 22.04
 - Rust: stable (rustc --version)
 - Godot: 4.8-stable
-- Versión Heren MCP: 6.0.0
+- Heren MCP version: 6.0.0
 
-**Logs:** (usar HEREN_LOG_FILE=...) y **Configuración MCP:**
+**Logs:** (use HEREN_LOG_FILE=...) and **MCP configuration:**
 ```
 
-## 12. Estructura del proyecto / Project Structure
+## 12. Project structure / Project Structure
 
 ```
 heren-mcp/
-├── crates/heren-server/        # server Rust (src/: editor, launcher, pure, registry, server, ws_plugin_server)
-│   ├── src/pure.rs             # helpers puros + tests
-│   ├── src/constants.rs        # constantes (puerto, timeouts)
+├── crates/heren-server/        # Rust server (src/: editor, launcher, pure, registry, server, ws_plugin_server)
+│   ├── src/pure.rs             # pure helpers + tests
+│   ├── src/constants.rs        # constants (port, timeouts)
 │   └── tests/                  # tools_parity, tool_latency, registry_mutability, ws_plugin
-├── addons/heren/               # plugin Godot (FUENTE DE VERDAD)
-│   ├── handlers/               # heren_handler.gd (base) + handlers por dominio
-│   ├── templates/              # .tscn prefabricados + metadata.json (sistema transversal)
-│   ├── template_registry.gd    # list/instantiate/exists de templates (patrón coords.gd)
-│   ├── tests/                  # run_tests.gd (unit headless)
-│   └── runtime/                # autoload HerenRuntime (peer de juego)
+├── addons/heren/               # Godot plugin (SOURCE OF TRUTH)
+│   ├── handlers/               # heren_handler.gd (base) + domain handlers
+│   ├── templates/              # prefabricated .tscn + metadata.json (cross-cutting system)
+│   ├── template_registry.gd    # list/instantiate/exists of templates (coords.gd pattern)
+│   ├── tests/                  # run_tests.gd (headless unit)
+│   └── runtime/                # HerenRuntime autoload (game peer)
 ├── scripts/                    # heren-build.bat, install_mcp.py, install_plugin.py, validate_plugin.bat
-├── fixtures/empty_project/     # proyecto Godot mínimo para tests
+├── fixtures/empty_project/     # minimal Godot project for tests
 ├── docs/                       # API, INSTALL, ARCHITECTURE, TROUBLESHOOTING
 └── .github/workflows/ci.yml    # CI (Rust + Godot headless + ruff)
 ```
 
-## 13. Código de conducta / Code of Conduct
+## 13. Code of Conduct / Code of Conduct
 
-Este proyecto sigue el [Contributor Covenant](https://www.contributor-covenant.org/version/2/1/code_of_conduct/).
+This project follows the [Contributor Covenant](https://www.contributor-covenant.org/version/2/1/code_of_conduct/).
 
-Gracias por contribuir. Herensuge vigila tu código. :v
+Thank you for contributing. Herensuge watches your code. :v
